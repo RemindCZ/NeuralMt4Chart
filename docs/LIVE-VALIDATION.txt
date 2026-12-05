@@ -1,0 +1,8 @@
+Source: BTCUSD / PERIOD_M1 / MT5
+Closed bars: 6000
+LSTM population: 3 independent models / 2 workers / 2 generations / 2 epochs
+Validation MSE: 1.9116773751877010E+000
+Validation baseline MSE: 1.8987362291949763E+000
+Training milliseconds: 4453
+PASS: 20 fresh live LSTM predictions, changing bid observed 20 times.
+No trade operation is implemented or invoked.

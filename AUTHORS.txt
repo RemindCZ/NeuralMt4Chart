@@ -1,0 +1,13 @@
+NeuralMt4Chart / NN-Remind
+
+Původní projekt a koncepce:
+  Tomáš Bělák / REMIND.CZ
+  https://remind.cz
+  https://github.com/RemindCZ
+
+Rozšíření GPU LSTM:
+  Tomáš Bělák, ve spolupráci s AI.
+  Knihovna MQL5GPULibrary_LSTM: https://github.com/RemindCZ/MQL5GPULibrary_LSTM
+
+Autorská a licenční oznámení použitých knihoven zůstávají zachována.
+Podrobnosti: THIRD_PARTY.txt a docs/LICENSE-*.txt.

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <ProjectOptions>
+    <Version Value="10"/>
+    <General>
+      <SessionStorage Value="InProjectDir"/>
+      <MainUnit Value="0"/>
+      <Title Value="NN-Remind"/>
+      <ResourceType Value="res"/>
+      <UseXPManifest Value="True"/>
+      <XPManifest><DpiAware Value="True"/></XPManifest>
+    </General>
+    <BuildModes Count="1"><Item1 Name="Default" Default="True"/></BuildModes>
+    <RequiredPackages Count="1"><Item1><PackageName Value="LCL"/></Item1></RequiredPackages>
+    <Units Count="16">
+      <Unit0><Filename Value="NeuralMT4chart.lpr"/><IsPartOfProject Value="True"/></Unit0>
+      <Unit1><Filename Value="src/rf_main.pas"/><IsPartOfProject Value="True"/><ComponentName Value="Workbench"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit1>
+      <Unit2><Filename Value="src/rf_types.pas"/><IsPartOfProject Value="True"/></Unit2>
+      <Unit3><Filename Value="src/rf_data.pas"/><IsPartOfProject Value="True"/></Unit3>
+      <Unit4><Filename Value="src/rf_network.pas"/><IsPartOfProject Value="True"/></Unit4>
+      <Unit5><Filename Value="src/rf_population.pas"/><IsPartOfProject Value="True"/></Unit5>
+      <Unit6><Filename Value="src/rf_analysis.pas"/><IsPartOfProject Value="True"/></Unit6>
+      <Unit7><Filename Value="src/rf_charts.pas"/><IsPartOfProject Value="True"/></Unit7>
+      <Unit8><Filename Value="src/rf_lstm.pas"/><IsPartOfProject Value="True"/></Unit8>
+      <Unit9><Filename Value="src/rf_stream.pas"/><IsPartOfProject Value="True"/></Unit9>
+      <Unit10><Filename Value="src/rf_focus.pas"/><IsPartOfProject Value="True"/></Unit10>
+      <Unit11><Filename Value="src/rf_stack.pas"/><IsPartOfProject Value="True"/></Unit11>
+      <Unit12><Filename Value="src/rf_topology.pas"/><IsPartOfProject Value="True"/></Unit12>
+      <Unit13><Filename Value="src/rf_topology_view.pas"/><IsPartOfProject Value="True"/></Unit13>
+      <Unit14><Filename Value="src/rf_topology_editor.pas"/><IsPartOfProject Value="True"/></Unit14>
+      <Unit15><Filename Value="src/rf_preferences.pas"/><IsPartOfProject Value="True"/></Unit15>
+    </Units>
+  </ProjectOptions>
+  <CompilerOptions>
+    <Version Value="11"/>
+    <Target><Filename Value="bin/NeuralMT4chart"/></Target>
+    <SearchPaths><IncludeFiles Value="src;$(ProjOutDir)"/><OtherUnitFiles Value="src"/><UnitOutputDirectory Value="build/ide-$(TargetCPU)-$(TargetOS)"/></SearchPaths>
+    <CodeGeneration><Optimizations><OptimizationLevel Value="2"/></Optimizations></CodeGeneration>
+    <Linking><Debugging><GenerateDebugInfo Value="False"/></Debugging><Options><Win32><GraphicApplication Value="True"/></Win32></Options></Linking>
+  </CompilerOptions>
+</CONFIG>

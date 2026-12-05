@@ -1,0 +1,274 @@
+NN-REMIND 0.9 / NEURAL MARKET LABORATORY
+Tomáš Bělák / remind.cz
+=====================================
+
+Původní projekt NeuralMt4Chart a jeho koncepce: Tomáš Bělák / REMIND.CZ.
+Rozšíření GPU LSTM vzniklo ve spolupráci s AI. Viz AUTHORS.txt.
+
+Desktopová laboratoř evoluce neuronových sítí nad časovými řadami. Jeden
+experiment porovnává různé topologie a délky paměti, současně učí několik
+jedinců a jejich predikce konfrontuje s dalšími daty. Object Pascal / Lazarus.
+Aktivní zdrojové jednotky jsou v src/.
+
+SPUŠTĚNÍ
+--------
+Spusť bin/NeuralMT4chart.exe. Jádro běží lokálně bez instalace, FANN DLL,
+Pythonu nebo webových služeb. Ve výchozím stavu zobrazí
+jasně označenou syntetickou historii. Ta obsahuje naučitelnou periodickou složku
+a slouží ke kontrole aplikace, nikoli jako doklad předpovídání skutečného trhu.
+
+1. Otevři CSV nebo HST, případně ponech demonstraci.
+2. Vyber rodinu, počet jedinců, vlákna, historii a skryté neurony.
+3. Spusť populaci. Pauza zachová celý běh, Stop zachová nejlepší validační síť.
+4. V záložce Populace / DNA prohlédni genotypy a mapu vah šampiona.
+5. Po dokončení vyhodnoť Test mimo učení a případně exportuj CSV.
+6. Ulož šampiona do .rnn. Soubor obsahuje váhy, topologii, seed,
+   horizont, původ dat a normalizační konstanty. Lze jej opět načíst pro predikci.
+   CPU modely ukládají také momentum; GPU checkpoint ukládá váhy bez stavu Adam.
+
+Nový experiment začíná novou populací. Načtení .rnn obnovuje jediný model pro
+predikci/test, nikoli rozběhnutou evoluci celé populace. Nastavení experimentu
+se ukládá do workbench.ini vedle EXE. Tabulka dat stránkuje po 500 řádcích.
+
+IMPLEMENTACE SÍTÍ
+----------------
+BPN: zploštělé časové okno, jedna skrytá tanh vrstva, lineární výstup.
+Elman RNN: tanh stav, vstupní a rekurentní váhy, lineární výstup posledního stavu.
+GRU: update/reset gates, kandidátní tanh stav, lineární výstup posledního stavu.
+Stav začíná nulou v každém okně. BPTT prochází celé okno; mimo okno není paměť.
+Optimalizace: SGD s momentem a globálním oříznutím normy gradientu na 5.
+Všechny modely předpovídají jeden logaritmický výnos pro zadaný horizont.
+Nejde o generátor kompletních budoucích OHLC svíček.
+
+Literatura ke GRU:
+Cho et al. (2014): https://arxiv.org/abs/1406.1078
+Chung et al. (2014): https://arxiv.org/abs/1412.3555
+
+Genotyp určuje rodinu, délku okna, počet neuronů, rychlost učení, momentum a seed.
+Jedinci mají oddělené váhy, stav i generátor náhody. TThread workers učí různé
+jedince současně, maximálně podle nastaveného počtu vláken. UI získává zamčené
+snímky výsledků; nikdy nečte síť během aktualizace jejích vah.
+
+Po dokončení generace se zachovává nejlepší čtvrtina. Potomci vznikají výběrem
+z lepší poloviny, křížením kompatibilních sítí a mutací vah/learning rate.
+Topologická mutace může změnit okno, velikost vrstvy a ve smíšeném režimu rodinu;
+takový potomek začíná novými vahami. Šampion se archivuje nezávisle na populaci.
+Při stejné konfiguraci a datech je CPU seed reprodukovatelný bez ohledu na počet
+workerů. Vzorky pro SGD se losují pouze uvnitř trénovacího oddílu. Výsledek GPU
+se může nepatrně lišit podle GPU, ovladače a pořadí operací s plovoucí čárkou.
+
+PREDIKCE / LIVE
+---------------
+Modrá křivka je zpětný přepočet současného modelu na zobrazené historii.
+Není to archiv tehdy vydaných předpovědí. Žlutý úsek spojuje cenu u kurzoru
+s odhadem ceny za zadaný počet svíček. Šedé svíčky v přehrávání ukazují, co
+následovalo; do vstupu predikce se nedostanou. Nezávislé vyhodnocení patří
+do záložky Test mimo učení, nikoli do této přehledové vizualizace.
+
+Posuvník vybírá okamžik v historii. Přehrát historii posouvá kurzor rychlostí
+4 svíčky za sekundu. Přepínač Zobrazit posuvné okno zvýrazní vstupní svíčky
+a zobrazí matici skutečných normalizovaných vstupů: čas ve sloupcích,
+pět příznaků v řádcích. Předchozí svíčka před oknem slouží jako reference
+pro první výnos a změnu objemu; počet vzorků předaných síti je délka okna.
+
+F8 nebo Zobrazení → Plovoucí detail predikce otevře samostatné okno.
+Velký cenový detail sleduje stejný model a zdroj jako hlavní pohled. Při MT5
+ukazuje nejnovější data; v režimu historie odpovídá vybranému okamžiku.
+Lze jej přesunout na jiný monitor, měnit jeho velikost a připnout Vždy navrchu.
+Vlastní přepínač Posuvné okno současně zapíná zvýraznění historie a matici
+normalizovaných vstupů. Zavření detailu ponechá laboratoř i učení v chodu;
+další F8 detail opět otevře. Uzavření laboratoře ukončí obě okna.
+
+Cílová cena je bodový odhad. Pravá část grafu zvětšuje jeden predikční
+horizont; zářící spojnice neznamená odhad mezilehlých cen. Změna v bp se
+počítá od ceny vstupní svíčky, která je uvedena vedle grafu. Cíl udává close
+cílové svíčky v časové zóně dat. Hodiny PC jsou označené samostatně.
+Odečty odhadu uchovávají nejvýše 240 skutečně pozorovaných změn za posledních
+60 sekund od otevření okna, v paměti. Při změně modelu nebo zdroje se stopa
+vymaže. Kruh rámuje výstup sítě v bp; nezobrazuje pravděpodobnost úspěchu.
+Neaktuální přísun je označen i v tomto okně.
+
+MT5: zkopíruj mt5/NNRemind_Bridge.ex5 do MQL5/Experts datové složky terminálu
+a připoj jej k požadovanému grafu. Zdroj mq5 je přiložen pro MetaEditor.
+V Lazarusu otevři Predikce / LIVE a Připojit MT5. Výchozí společná složka:
+  %APPDATA%\MetaQuotes\Terminal\Common\Files\NNRemind
+Pro více terminálů/grafů současně nastav každému můstku jiný InpFolder
+a v aplikaci vyber odpovídající složku. Do jedné složky smí zapisovat jeden EA.
+
+Můstek předává uzavřenou historii a odděleně vznikající svíčku a BID/ASK.
+Soubory nahrazuje přes dočasné názvy. Interval je 250 ms, historie se obnoví
+při uzavření svíčky. LIVE znamená připojený terminál, soubor mladší 6 sekund
+a tick mladší 15 sekund. Zastavený přísun se označí jako neaktuální; poslední
+graf zůstane zobrazen. Víkend nebo zavřený trh může mít staré kotace.
+
+Historie MT5 → učení zmrazí uzavřené svíčky do samostatné tréninkové množiny.
+Pak spusť populaci. Živý přísun během učení pokračuje do samostatného náhledu.
+Včetně vznikající svíčky zapíná průběžný odhad, který se s každým tickem mění.
+Takový vstup má neúplný objem/rozsah; učení je na uzavřených svíčkách, takže
+průběžný odhad má jiný charakter než odhad po uzavření. Vypnutím volby se
+počítá pouze z uzavřených svíček. Načtený model musí odpovídat trhu a periodě.
+
+Můstek ani Lazarus neodesílá obchodní příkazy. Přihlášení řeší terminál.
+Hesla nejsou součástí programu ani modelu. Požaduje se alespoň 400 svíček.
+
+Volitelné spuštění s konkrétním pracovním pohledem:
+  NeuralMT4chart.exe --data=C:\data\BTCUSD.csv --model=C:\models\btc.rnn --live --prediction-window
+Při mezerách v cestě uzavři celý argument --data=... nebo --model=... do uvozovek.
+Samotný přepínač --prediction-window otevře detail i bez živého můstku.
+NN-Remind-LIVE.cmd načte přiloženou BTCUSD ukázku, model a otevře živý detail.
+
+ROZŠÍŘENÍ GPU LSTM
+------------------
+LSTM používá přímo MQL5GPULibrary_LSTM od RemindCZ, C ABI DN_* a CUDA.
+Zdroj: https://github.com/RemindCZ/MQL5GPULibrary_LSTM
+Připnutý commit: 1c36d029aa5a7be82fe29930cacd2373c69cae55, ABI verze 20300.
+MIT licence a její oznámení jsou přiložené. Viz external/ a THIRD_PARTY.txt.
+
+Vyber LSTM / RemindCZ CUDA nebo smíšenou populaci se všemi čtyřmi rodinami.
+Každý jedinec má vlastní DLL handle, váhy, CUDA stream a cuBLAS kontext.
+Vstup je okno x 5 příznaků, jedna LSTM vrstva, lineární výstup. AdamW,
+minibatch 32, clipping 5, nulový weight decay. Genetika umí mutaci a křížení
+kompatibilních vah. Nová topologie se inicializuje ze seedu. Kopie, mutace
+a načtení checkpointu obnovují váhy; optimalizátor GPU začíná znovu.
+
+GPU vyžaduje 64bit EXE, NVIDIA GPU, odpovídající ovladač, CUDA 13 runtime
+(cudart, cuBLAS, cuBLASLt, cuRAND) a Visual C++ x64 runtime. DLL leží vedle EXE;
+runtime se hledá v CUDA_PATH/bin/x64 nebo CUDA_PATH/bin. Přiložená DLL byla
+sestavena pro architekturu 86 (RTX 3060). Bez GPU lze používat CPU rodiny.
+32bit sestavení obsahuje stejné rozhraní, GPU rodina oznámí požadavek na x64.
+
+Znovusestavení DLL: Visual Studio 2022 C++, CUDA toolkit a CMake.
+  .\build-lstm.ps1 -CudaArchitecture 86
+Pro jiné GPU zvol příslušnou compute capability. Volba se týká pouze rozšíření.
+
+DATA A METODIKA
+---------------
+CSV: tabulátor, čárka nebo středník; DATE + TIME nebo DATETIME; OPEN, HIGH, LOW,
+CLOSE; volitelně TICKVOL/VOLUME/VOL a SPREAD. Hlavičky s < > jsou podporované.
+Datum YYYY.MM.DD nebo YYYY-MM-DD. Desetinná tečka. Časy se nepřevádějí mezi zónami.
+HST: binární MT4 v400 (44 bajtů/svíčka) nebo v401 (60 bajtů/svíčka).
+Nejméně 400 svíček; pro velká okna/horizonty je potřeba více. Časy musí být
+vzestupné a jedinečné, ceny kladné a OHLC konzistentní. Chybné řádky se hlásí.
+
+Pět příznaků z dokončených svíček:
+  log(close / previous close), tělo / previous close, rozsah / previous close,
+  log((volume+1)/(previous volume+1)), poloha close uvnitř rozsahu minus 0.5.
+První tři se škálují odchylkou trénovacích výnosů, objem vlastním trénovacím
+měřítkem. Vstupy se omezí na [-8,8]. Cíl je log(close[t+h]/close[t]) / priceScale.
+
+Oddíly jsou chronologické 60 % TRAIN / 20 % VALIDATION / 20 % TEST.
+Každý vstup i cílový horizont musí ležet ve svém oddílu; přes hranice se okna
+nepřenášejí. Scaler se odhaduje výhradně z TRAIN. Populace používá společnou
+validační oblast danou maximální možnou délkou okna. Validační výběr pro rychlost
+používá deterministicky vzorkovanou část; závěrečné testovací metriky všechny
+dostupné testovací počátky. Baseline je nulový log-výnos (poslední známá cena).
+Skill = 1 - MSE_model / MSE_baseline. Kladné číslo překonává tuto baseline.
+Přesnost směru sama o sobě neříká, zda strategie po nákladech vydělává.
+
+TESTOVACÍ OBCHODY
+----------------
+Signál vzniká po close. Vstup je na následujícím open, výstup na close po h
+svíčkách. Obchody se nepřekrývají, používá se kapitál 10 000 bez páky. Long/short
+vzniká až při překročení uživatelem nastavených nákladů plus prahu. Náklady v bp
+(1 bp = 0.01 %) pokrývají celý round-trip, včetně spreadu, provize a skluzu;
+neodvozují se automaticky ze sloupce SPREAD, jehož jednotka závisí na brokerovi.
+Jde o barový výzkumný simulátor, bez tickových fillů, swapů, marginu a order booku.
+CSV obsahuje čas signálu/vstupu/výstupu, predikci, realizovaný výnos, stranu,
+vstupní a výstupní cenu, náklady a equity.
+
+Opakované ladění podle testu ruší jeho nezávislost. Pro závěrečné rozhodnutí
+je třeba odložené období a následná dopředná validace. U načteného modelu nelze
+nezávislost zaručit jen podle názvu souboru; rozhoduje původní trénovací historie.
+
+SESTAVENÍ
+---------
+Projekt vyžaduje jen standardní balíček LCL. Není nutná instalace starých
+plotpanel, lazplotfunction, FANN, SynEdit ani TAChart balíčků původního projektu.
+
+Lazarus IDE: otevři NeuralMT4chart.lpi a dej Build. Výstup: bin/NeuralMT4chart.exe.
+app.res je součást projektu; app.rc a app.manifest dovolují jeho obnovu.
+
+PowerShell z kořene projektu:
+  .\build.ps1 -LazarusRoot H:\lazarus
+  .\build.ps1 -LazarusRoot H:\lazarus -Tests -DebugBuild
+  .\build.ps1 -LazarusRoot G:\lazarus -OutputFolder bin\win32-cpu
+
+Build script používá vlastní výstupní složky a explicitní cesty k RTL/LCL.
+Nemění instalaci Lazarusu ani jeho globální konfiguraci. To je důležité pro
+přesunuté starší instalace s neplatnými absolutními cestami v fpc.cfg.
+Starší i386 a novější x86_64 instalace se vybírá podle dostupného překladače.
+Zdroj používá Object Pascal a API dostupná v generaci Lazarus 1.x / FPC 3.0.
+
+TESTY
+-----
+tests/core_tests.lpr je konzolová sada: numerická kontrola všech parametrů
+gradientu BPN/RNN/GRU, konvergence na malém problému, oddělení dat, import,
+serializace a souběžná genetická populace včetně pauzy a zastavení. Dále
+čerstvost můstku, soulad snímků historie/kotace a odmítnutí cizí cesty.
+  bin\core_tests.exe --gpu
+přidá skutečné CUDA učení, klonování, checkpointy, mutace a souběh LSTM.
+tests/live_probe.lpr ověřuje připojený demo můstek, učí LSTM a zaznamená
+20 skutečných živých predikcí. Vyžaduje x64 a aktivní demo datový přísun.
+NeuralMT4chart.exe --smoke spustí malý celý experiment v GUI, vyhodnotí test,
+zapíše smoke-results.txt a smoke-holdout.csv vedle EXE a ukončí se.
+Výsledky konkrétního ověření jsou v docs/VALIDATION.txt.
+
+KÓD
+---
+src/rf_types.pas       společné typy a lokální generátory náhody
+src/rf_data.pas        data, CSV/HST, oddíly a příznaky
+src/rf_network.pas     dopředný průchod, gradienty, SGD, modelový soubor
+src/rf_population.pas  vlákna, koordinátor, evoluce, zamčené snímky
+src/rf_analysis.pas    zmrazený test a barový obchodní simulátor
+src/rf_charts.pas      nativní GDI grafy, topologie, mapa vah
+src/rf_main.pas/.lfm   desktopové ovládání
+src/rf_stream.pas      MT5 protokol a stáří kotací
+src/rf_lstm.pas        DLL adaptér a genetické operace nad LSTM checkpointem
+
+
+
+VLASTNÍ TOPOLOGIE A EVOLUCE
+Karta Topologie (nebo dvojklik na graf šampióna v laboratoři):
+- 1 až 32 skrytých vrstev; 1 až 512 jednotek v každé vrstvě.
+- Typ každé vrstvy: Dense/BPN, Elman RNN, GRU nebo LSTM.
+- Dense a CPU RNN: tanh, sigmoid, ReLU, linear, leaky ReLU.
+- GRU a LSTM: sigmoidové brány a tanh kandidát, pevná definice buněk.
+- CUDA RNN/GRU/LSTM: tanh; CUDA Dense: linear, tanh, ReLU, sigmoid.
+- Pořadí vrstev lze měnit šipkami, přidávat a odebírat tlačítky.
+- Čistá Dense síť používá celé zploštěné okno (okno × 5 vstupů).
+  Smíšená/rekurentní síť zpracovává sekvenci s 5 příznaky na krok;
+  všechny skryté vrstvy předávají sekvenci, lineární hlava čte poslední krok.
+- Pevný vstup: pět tržních příznaků. Pevný výstup: jeden normalizovaný
+  logaritmický výnos za horizont. Editor nastavuje skryté vrstvy, bez skip spojů.
+- Výchozí volba Genetika smí měnit topologii povoluje změnu šířky,
+  přidání/odebrání vrstvy, změnu typu/aktivace a délky okna (4–96).
+  Po vypnutí se architektura nemění; dále se učí a mutují váhy.
+- Jedinec s jinou architekturou začíná s novými vahami. Křížení vah
+  probíhá pouze mezi shodnými architekturami. Elita zachovává model.
+- Limit: 16 777 216 parametrů na model. Paměť a čas rostou s populací,
+  velikostí vrstev a délkou sekvence; počet pracovníků nastav podle PC.
+- Vlastní modely se ukládají do REMIND-NN-2 se všemi vrstvami.
+  Původní REMIND-NN-1 se nadále načítá. GPU graf používá checkpoint V4.
+
+GRAF SKUTEČNÉHO MODELU
+Přepínač Šampión / Návrh jasně odděluje uložený model od výchozího návrhu.
+Každá jednotka má samostatný kruh; nic se nekrátí na osm neuronů.
+Rekurentní h[t-1] má úplnou matici spojů, LSTM c[t-1] pouze odpovídající
+paměťový spoj. Jedná se o jeden časový krok se sdílenými vahami v sekvenci,
+nikoli rozbalení všech časových kroků do samostatných kopií sítě.
+U GRU spoj sdružuje 3 váhy (z,r,n), u LSTM 4 (i,f,o,g), jak uvádí graf.
+Bias je zobrazen jako konstanta 1. GPU GRU má navíc oddělené biasy kandidáta
+(reset-after); CPU GRU používá reset-before. Paměťové spoje nemají vlastní váhu.
+Počet parametrů grafu se kontroluje proti modelu při zobrazení šampióna.
+Zoom 25–200 %, vodorovný i svislý posuv, kliknutí na jednotku pro podrobnosti.
+Nad 12 000 spoji je výchozí filtr spojů vybraného uzlu; přepínač Všechny spoje
+zpřístupní úplné zapojení. Filtr je vždy označený. Všechny uzly zůstávají.
+Převzít topologii šampióna nastaví vrstvy, GPU/CPU a délku vstupního okna
+pro další experiment. Původní model tím nemění své váhy ani predikce.
+
+
+NASTAVENÍ PŘI SOUBĚHU OKEN
+Nastavení se ukládá najednou při zavření aplikace. Při souběhu instancí
+platí poslední dokončený zápis. Zamčený nebo nepřístupný workbench.ini
+nezastaví spuštění: program použije výchozí hodnoty a podrobnosti zapíše
+do Deníku. Taková instance při zavření zachová původní soubor.

@@ -1,0 +1,16 @@
+* text=auto
+*.pas text eol=lf
+*.lpr text eol=lf
+*.lfm text eol=lf
+*.lpi text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.csv text eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.res binary
+*.ex5 binary
+*.zip binary

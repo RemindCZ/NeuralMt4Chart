@@ -1,0 +1,9 @@
+11:04:39  Data: SYNTHETIC / H1 / 2015 | 1600 | 2015-01-05 .. 2015-03-12
+11:04:39  Syntetická demonstrace obsahuje pravidelný signál; nedokládá predikci skutečného trhu.
+11:04:39  NN-Remind připraven. BPN / RNN / GRU v Pascalu; LSTM přes RemindCZ CUDA DLL.
+11:04:40  START seed=2015 / populace=4 / workers=2 / generace=2 / η=3.0000000000000001E-003
+11:04:40  Experiment complete
+11:04:40  Šampion #3 GRU / validace MSE 0,190103 / skill 82,4 %
+11:04:40  TEST: skill 79,90 % / změna 1,94 % / obchody 206
+SMOKE model=True rows=312
+SMOKE floating prediction window rendered

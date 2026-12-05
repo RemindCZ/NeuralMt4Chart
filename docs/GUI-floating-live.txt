@@ -1,0 +1,11 @@
+11:04:43  Data: SYNTHETIC / H1 / 2015 | 1600 | 2015-01-05 .. 2015-03-12
+11:04:43  Syntetická demonstrace obsahuje pravidelný signál; nedokládá predikci skutečného trhu.
+11:04:43  Data: BTCUSD_M1_demo | 6000 | 2026-12-01 .. 2026-12-05
+11:04:45  MT5: připojen lokální datový můstek C:\Users\Tomáš\AppData\Roaming\MetaQuotes\Terminal\Common\Files\NNRemind
+11:04:46  NN-Remind připraven. BPN / RNN / GRU v Pascalu; LSTM přes RemindCZ CUDA DLL.
+11:04:47  START seed=2015 / populace=4 / workers=2 / generace=2 / η=3.0000000000000001E-003
+11:04:47  Experiment complete
+11:04:47  Šampion #7 Elman RNN / validace MSE 2,674780 / skill 0,8 %
+11:04:47  TEST: skill -0,55 % / změna -3,23 % / obchody 124
+SMOKE model=True rows=1194
+SMOKE floating prediction window rendered

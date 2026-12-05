@@ -1,0 +1,503 @@
+program core_tests;
+
+{$mode objfpc}{$H+}
+
+uses {$ifdef unix}cthreads,{$endif} Classes, SysUtils, Math, DateUtils, IniFiles,
+  rf_types, rf_data, rf_network, rf_population, rf_analysis, rf_lstm, rf_stream, rf_topology, rf_preferences;
+
+var Passed: Integer; TestDir: string;
+
+procedure Check(Condition: Boolean; const MessageText: string);
+begin
+  if not Condition then raise Exception.Create('FAIL: ' + MessageText);
+  Inc(Passed);
+end;
+
+function SmallGenome(K: TNetKind): TGenome;
+begin
+  FillChar(Result, SizeOf(Result), 0);
+  Result.ID := 1; Result.ParentID := 0; Result.Generation := 1;
+  Result.Kind := K; Result.WindowSize := 3; Result.HiddenSize := 3;
+  Result.Rate := 0.003; Result.Momentum := 0.8; Result.Seed := 2015;
+end;
+
+procedure TestGradients;
+var K: TNetKind; Net: TNeuralNet; X, G: TVector;
+  I: Integer; Old, L1, L2, Numeric, MaxError, Loss: Double;
+begin
+  SetLength(X, 3 * FeatureCount);
+  for I := 0 to High(X) do X[I] := Sin(I * 0.31) * 0.4;
+  for K := nkBPN to nkGRU do begin
+    Net := TNeuralNet.Create(SmallGenome(K));
+    try
+      Loss := Net.Gradient(X, 0.27, G); MaxError := 0;
+      for I := 0 to High(Net.Weights) do begin
+        Old := Net.Weights[I]; Net.Weights[I] := Old + 1e-5;
+        L1 := 0.5 * Sqr(Net.Predict(X) - 0.27);
+        Net.Weights[I] := Old - 1e-5; L2 := 0.5 * Sqr(Net.Predict(X) - 0.27);
+        Net.Weights[I] := Old; Numeric := (L1 - L2) / 2e-5;
+        MaxError := Max(MaxError, Abs(G[I] - Numeric));
+      end;
+      Check(MaxError < 1e-6, KindName(K) + ' finite-difference gradients');
+      for I := 1 to 150 do Net.Train(X, 0.27);
+      Check(0.5 * Sqr(Net.Predict(X) - 0.27) < Loss * 0.05, KindName(K) + ' learns target');
+      WriteLn(KindName(K), ' gradient max error = ', MaxError:0:10);
+    finally Net.Free; end;
+  end;
+end;
+
+procedure TestDataAndPersistence;
+var Data, CopyData: TMarketData; Net, Loaded: TNeuralNet; X: TVector;
+  Y, Before, Expected: Double; I, A, B, C, D: Integer; Lines: TStringList;
+  G: TGenome; F: string; Failed: Boolean; Fields: TStringList; J: Integer;
+begin
+  Data := TMarketData.Create; CopyData := TMarketData.Create; Lines := TStringList.Create;
+  try
+    Data.MakeDemo(800, 17); Before := Data.PriceScale;
+    Data.Bounds(dsTrain, 24, 3, A, B); Data.Bounds(dsValidation, 24, 3, C, D);
+    Check(B + 3 < C - 24, 'non-overlapping train and validation windows');
+    Lines.Add('<DATE>'#9'<TIME>'#9'<OPEN>'#9'<HIGH>'#9'<LOW>'#9'<CLOSE>'#9'<TICKVOL>'#9'<VOL>'#9'<SPREAD>');
+    for I := 0 to High(Data.Bars) do with Data.Bars[I] do
+      Lines.Add(FormatDateTime('yyyy.mm.dd', Time) + #9 + FormatDateTime('hh:nn:ss', Time) + #9 +
+        RealText(Open) + #9 + RealText(High) + #9 + RealText(Low) + #9 + RealText(Close) + #9 +
+        RealText(Volume) + #9'0'#9'10');
+    F := TestDir + 'roundtrip.csv'; Lines.SaveToFile(F); CopyData.LoadCSV(F);
+    Check(Length(CopyData.Bars) = 800, 'MT5 angle-bracket CSV import');
+    Check(Abs(CopyData.PriceScale - Before) < 1e-10, 'CSV precision');
+    Fields := TStringList.Create;
+    try
+      Fields.StrictDelimiter := True; Fields.Delimiter := #9;
+      for I := 650 to 799 do begin
+        Fields.DelimitedText := Lines[I + 1];
+        for J := 2 to 5 do Fields[J] := RealText(ReadReal(Fields[J]) * 10);
+        Lines[I + 1] := Fields.DelimitedText;
+      end;
+    finally Fields.Free; end;
+    Lines.SaveToFile(F); CopyData.LoadCSV(F);
+    Check(Abs(CopyData.PriceScale - Before) < 1e-10, 'test partition cannot change training scaler');
+    G := SmallGenome(nkGRU); Net := TNeuralNet.Create(G);
+    try
+      Net.PriceScale := Data.PriceScale; Net.VolumeScale := Data.VolumeScale;
+      Data.Sample(100, 3, 1, Net.PriceScale, Net.VolumeScale, X, Y);
+      for I := 1 to 30 do Net.Train(X, Y);
+      Expected := Net.Predict(X); Net.Save(TestDir + 'roundtrip.rnn');
+      Loaded := TNeuralNet.Load(TestDir + 'roundtrip.rnn');
+      try
+        Check(Abs(Loaded.Predict(X) - Expected) < 1e-12, 'model prediction round trip');
+        Check(Abs(Loaded.Velocity[0] - Net.Velocity[0]) < 1e-12, 'optimizer round trip');
+        Check(Abs(Loaded.PriceScale - Net.PriceScale) < 1e-15 * Net.PriceScale, 'model retains train-only scaler');
+      finally Loaded.Free; end;
+    finally Net.Free; end;
+    Lines[2] := Lines[1]; Lines.SaveToFile(F); Failed := False;
+    try CopyData.LoadCSV(F); except Failed := True; end;
+    Check(Failed, 'duplicate timestamps rejected');
+  finally Lines.Free; CopyData.Free; Data.Free; end;
+end;
+
+procedure TestPopulation;
+var Data: TMarketData; P: TPopulation; Config: TRunConfig;
+  Snap: TRunSnapshot; Champion: TNeuralNet; R: TBacktest; Rows: TStringList;
+  I: Integer; Started: QWord;
+begin
+  Data := TMarketData.Create; Rows := TStringList.Create;
+  try
+    Data.MakeDemo(800, 17); Config := DefaultRunConfig;
+    Config.Population := 4; Config.Workers := 2; Config.Generations := 2;
+    Config.WindowSize := 8; Config.HiddenSize := 4;
+    Config.EpochsPerGeneration := 2; Config.SamplesPerEpoch := 32;
+    P := TPopulation.Create(Data, Config);
+    try
+      P.Start; Started := GetTickCount64;
+      repeat
+        Sleep(20); Snap := P.Snapshot;
+        if GetTickCount64 - Started > 60000 then begin P.RequestStop; raise Exception.Create('Population timeout'); end;
+      until Snap.Finished;
+      Check(Snap.ErrorText = '', 'parallel population has no errors: ' + Snap.ErrorText);
+      Check(Snap.CompletedJobs = Snap.TotalJobs, 'all scheduled epochs completed');
+      Check(Snap.Generation = 2, 'genetic generation completed');
+      Check(Length(Snap.LossHistory) = 4, 'epoch histories published');
+      Check(Snap.ChampionMetrics.Count > 0, 'champion selected on validation');
+      for I := 0 to High(Snap.Scores) do
+        Check(Snap.Scores[I].Genome.ID > 0, 'genotype identity');
+      Champion := P.ChampionCopy;
+      try
+        Check(Assigned(Champion), 'champion deep copy');
+        R := RunHoldout(Champion, Data, 2, 0, Rows);
+        Check(R.Metrics.Count > 0, 'untouched holdout evaluated');
+        Check(Length(R.Equity) = Rows.Count - 1, 'trade report row count');
+        Check(Finite(R.NetPercent), 'backtest finite');
+        WriteLn('Champion validation skill = ', Snap.ChampionMetrics.Skill:0:4);
+      finally Champion.Free; end;
+    finally P.Free; end;
+    Config.Generations := 200;
+    P := TPopulation.Create(Data, Config);
+    try
+      P.Start; P.TogglePause; Sleep(100); Snap := P.Snapshot;
+      Check(Snap.Paused, 'pause state');
+      P.RequestStop; P.WaitFor; Snap := P.Snapshot;
+      Check(Snap.Finished and not Snap.Running, 'stop while paused does not deadlock');
+    finally P.Free; end;
+  finally Rows.Free; Data.Free; end;
+end;
+
+procedure TestHST;
+type
+  TOld = packed record Stamp: LongWord; O,L,H,C,V: Double; end;
+  TNew = packed record Stamp: Int64; O,H,L,C: Double; V: Int64; Spread: LongInt; RealVolume: Int64; end;
+var Data, Imported: TMarketData; Stream: TFileStream; Head: array[0..147] of Byte;
+  Old: TOld; New: TNew; Version: LongInt; I: Integer; B: TBar; Name: string; Failed: Boolean;
+begin
+  Data:=TMarketData.Create; Imported:=TMarketData.Create;
+  try
+    Data.MakeDemo(800,17);
+    for Version:=400 to 401 do begin
+      Name:=TestDir+'format'+IntToStr(Version)+'.hst'; FillChar(Head,SizeOf(Head),0); Move(Version,Head[0],4);
+      Stream:=TFileStream.Create(Name,fmCreate);
+      try
+        Stream.WriteBuffer(Head,SizeOf(Head));
+        for I:=0 to High(Data.Bars) do begin
+          B:=Data.Bars[I];
+          if Version=400 then begin
+            Old.Stamp:=DateTimeToUnix(B.Time); Old.O:=B.Open; Old.L:=B.Low; Old.H:=B.High; Old.C:=B.Close; Old.V:=B.Volume;
+            Stream.WriteBuffer(Old,SizeOf(Old));
+          end else begin
+            New.Stamp:=DateTimeToUnix(B.Time); New.O:=B.Open; New.H:=B.High; New.L:=B.Low; New.C:=B.Close;
+            New.V:=Round(B.Volume); New.Spread:=17; New.RealVolume:=0; Stream.WriteBuffer(New,SizeOf(New));
+          end;
+        end;
+      finally Stream.Free; end;
+      Imported.LoadHST(Name);
+      Check((Length(Imported.Bars)=800) and (Abs(Imported.Bars[317].Close-Data.Bars[317].Close)<1e-12), 'HST '+IntToStr(Version)+' prices');
+      Check((Imported.Bars[317].High>=Imported.Bars[317].Low) and (Abs(Imported.Bars[317].Time-Data.Bars[317].Time)<1/86400), 'HST '+IntToStr(Version)+' record order and time');
+      if Version=401 then Check(Imported.Bars[317].Spread=17,'HST 401 spread field');
+    end;
+    Stream:=TFileStream.Create(Name,fmOpenReadWrite);
+    try Stream.Size:=Stream.Size-1; finally Stream.Free; end;
+    Failed:=False; try Imported.LoadHST(Name); except Failed:=True; end;
+    Check(Failed,'truncated HST rejected');
+  finally Imported.Free; Data.Free; end;
+end;
+
+procedure TestBridge;
+var Data, History: TMarketData; Bridge: TMT5Bridge; Rows: TStringList;
+  F: TMemIniFile; I: Integer; B: TBar; Folder: string; Failed: Boolean;
+begin
+  Data := TMarketData.Create; Bridge := TMT5Bridge.Create; Rows := TStringList.Create;
+  Folder := TestDir + 'bridge' + DirectorySeparator; ForceDirectories(Folder); Bridge.Folder := Folder;
+  try
+    Data.MakeDemo(800, 17); B := Data.Bars[High(Data.Bars)];
+    Rows.Add('DATETIME;OPEN;HIGH;LOW;CLOSE;VOLUME;SPREAD');
+    for I := 0 to High(Data.Bars) do with Data.Bars[I] do
+      Rows.Add(FormatDateTime('yyyy.mm.dd hh:nn:ss', Time) + ';' + RealText(Open) + ';' + RealText(High) + ';' +
+        RealText(Low) + ';' + RealText(Close) + ';' + RealText(Volume) + ';10');
+    Rows.SaveToFile(Folder + 'bars.csv'); F := TMemIniFile.Create(Folder + 'quote.ini');
+    try
+      F.WriteString('bridge', 'format', 'NNREMIND-1'); F.WriteString('bridge', 'symbol', 'TEST');
+      F.WriteString('bridge', 'timeframe', 'PERIOD_H1'); F.WriteInteger('bridge', 'period_seconds', 3600);
+      F.WriteInteger('bridge', 'connected', 1); F.WriteInteger('bridge', 'demo', 1);
+      F.WriteString('bridge', 'history_file', 'bars.csv'); F.WriteString('bridge', 'history_token', 'one');
+      F.WriteString('quote', 'bid', RealText(B.Close)); F.WriteString('quote', 'ask', RealText(B.Close + 0.0001));
+      F.WriteString('quote', 'age_seconds', '0.5');
+      F.WriteString('bar', 'time', IntToStr(DateTimeToUnix(B.Time + 1/24)));
+      F.WriteString('bar', 'open', RealText(B.Open)); F.WriteString('bar', 'high', RealText(B.High));
+      F.WriteString('bar', 'low', RealText(B.Low)); F.WriteString('bar', 'close', RealText(B.Close));
+      F.WriteString('bar', 'volume', '12'); F.WriteString('bar', 'spread', '10'); F.UpdateFile;
+      Check(Bridge.Poll(History), 'MT5 quote protocol read');
+      try Check(Assigned(History) and (Length(History.Bars) = 800), 'closed MT5 history imported'); finally History.Free; end;
+      Check(Bridge.Quote.Fresh and Bridge.Quote.DemoAccount, 'fresh demo tick recognized');
+      Bridge.Poll(History); Check(History = nil, 'unchanged history is not reloaded');
+      F.WriteString('quote', 'age_seconds', '45'); F.UpdateFile; Bridge.Poll(History);
+      Check(not Bridge.Quote.Fresh, 'stale tick is never labeled live');
+      F.WriteInteger('bridge', 'connected', 0); F.UpdateFile; Bridge.Poll(History);
+      Check(not Bridge.Quote.Connected and not Bridge.Quote.Fresh, 'disconnected bridge state');
+      F.WriteString('bridge', 'history_token', 'two'); F.WriteString('bridge', 'history_file', '..\bars.csv');
+      F.UpdateFile; Failed := False;
+      try Bridge.Poll(History); except Failed := True; end;
+      Check(Failed, 'bridge cannot traverse outside configured data folder');
+      F.WriteString('bridge', 'history_file', 'bars.csv');
+      F.WriteString('bar', 'time', IntToStr(DateTimeToUnix(B.Time))); F.UpdateFile; Failed := False;
+      try Bridge.Poll(History); except Failed := True; end;
+      Check(Failed, 'mismatched atomic history and quote snapshots rejected');
+    finally F.Free; end;
+  finally Data.Free; Bridge.Free; Rows.Free; end;
+end;
+
+procedure TestGPU;
+var N, CopyNet, Loaded: TNeuralNet; G: TGenome; X, BX, BY: TVector;
+  I, J: Integer; Before, After, V: Double; Rng: TRandomStream;
+  Data: TMarketData; Config: TRunConfig; P: TPopulation; S: TRunSnapshot; Started: QWord;
+begin
+  WriteLn('CUDA library version = ', LSTMVersion);
+  G := SmallGenome(nkLSTM); G.Rate := 0.01;
+  N := TNeuralNet.Create(G); CopyNet := nil; Loaded := nil; Rng := TRandomStream.Create(91);
+  try
+    SetLength(X, G.WindowSize * FeatureCount);
+    for I := 0 to High(X) do X[I] := Sin(I * 0.31) * 0.4;
+    V := N.Predict(X); CopyNet := TNeuralNet.Create(G);
+    Check(Abs(CopyNet.Predict(X) - V) < 1e-7, 'LSTM seeded initialization'); FreeAndNil(CopyNet);
+    Before := Sqr(V - 0.27); SetLength(BX, 32 * Length(X)); SetLength(BY, 32);
+    for I := 0 to 31 do begin
+      BY[I] := 0.27; for J := 0 to High(X) do BX[I * Length(X) + J] := X[J];
+    end;
+    for I := 1 to 80 do N.TrainBatch(BX, BY, 32);
+    After := Sqr(N.Predict(X) - 0.27);
+    WriteLn('CUDA squared error before=', Before:0:8, ' after=', After:0:8);
+    Check(After < Before * 0.1, 'LSTM GPU learns from minibatches');
+    CopyNet := N.Clone; V := N.Predict(X);
+    Check(Abs(CopyNet.Predict(X) - V) < 1e-7, 'LSTM clone preserves predictions');
+    N.Save(TestDir + 'lstm.rnn'); Loaded := TNeuralNet.Load(TestDir + 'lstm.rnn');
+    Check(Abs(Loaded.Predict(X) - V) < 1e-7, 'LSTM checkpoint round trip');
+    CopyNet.Mutate(Rng, 1, N);
+    Check(Abs(CopyNet.Predict(X) - V) > 1e-6, 'LSTM genetic mutation changes predictions');
+    Check(Abs(N.Predict(X) - V) < 1e-7, 'LSTM clone has independent device weights');
+  finally N.Free; CopyNet.Free; Loaded.Free; Rng.Free; end;
+  Data := TMarketData.Create;
+  try
+    Data.MakeDemo(800, 17); Config := DefaultRunConfig;
+    Config.Family := 4; Config.Population := 3; Config.Workers := 2;
+    Config.Generations := 2; Config.EpochsPerGeneration := 1; Config.SamplesPerEpoch := 32;
+    Config.WindowSize := 4; Config.HiddenSize := 4;
+    P := TPopulation.Create(Data, Config);
+    try
+      P.Start; Started := GetTickCount64;
+      repeat
+        Sleep(25); S := P.Snapshot;
+        if GetTickCount64 - Started > 90000 then begin P.RequestStop; raise Exception.Create('CUDA population timeout'); end;
+      until S.Finished;
+      Check(S.ErrorText = '', 'parallel LSTM workers: ' + S.ErrorText);
+      Check(S.CompletedJobs = S.TotalJobs, 'parallel CUDA evolution completed all epochs');
+      N := P.ChampionCopy;
+      try Check(Assigned(N) and (N.Genome.Kind = nkLSTM), 'LSTM champion exported'); finally N.Free; end;
+    finally P.Free; end;
+  finally Data.Free; end;
+end;
+
+function StackGenome(CaseIndex: Integer; GPU: Boolean = False): TGenome;
+begin
+  Result := SmallGenome(nkStack); Result.UseGPU := GPU; Result.Rate := 0.01;
+  Result.LayerCount := 2;
+  Result.Layers[0].Kind := TLayerKind(CaseIndex mod 4);
+  Result.Layers[0].Neurons := 3; Result.Layers[0].Activation := acTanh;
+  Result.Layers[1].Kind := lkDense; Result.Layers[1].Neurons := 2;
+  Result.Layers[1].Activation := acSigmoid;
+  if CaseIndex = 4 then begin
+    Result.LayerCount := 3; Result.Layers[0].Kind := lkRNN;
+    Result.Layers[0].Activation := acLeakyReLU;
+    Result.Layers[2] := Result.Layers[1]; Result.Layers[2].Activation := acLinear;
+    Result.Layers[1].Kind := lkGRU; Result.Layers[1].Activation := acTanh;
+  end;
+  if CaseIndex = 5 then begin
+    Result.Layers[0].Kind := lkDense; Result.Layers[0].Activation := acReLU;
+    Result.Layers[1].Activation := acLinear;
+  end;
+  if CaseIndex = 6 then begin
+    Result.LayerCount := 3; Result.Layers[0].Kind := lkRNN; Result.Layers[0].Activation := acSigmoid;
+    Result.Layers[2] := Result.Layers[1]; Result.Layers[2].Activation := acLeakyReLU;
+    Result.Layers[1].Kind := lkLSTM; Result.Layers[1].Activation := acTanh;
+  end;
+end;
+
+procedure TestStackCPU;
+var G: TGenome; N, Loaded, Clone: TNeuralNet; X, Grad: TVector;
+  CaseIndex, I: Integer; Old, L1, L2, Numeric, MaxError, Loss, Prediction: Double;
+  Bad: Boolean; F: TMemIniFile;
+begin
+  SetLength(X, 3 * FeatureCount);
+  for I := 0 to High(X) do X[I] := Sin(I * 0.37 + 0.3) * 0.5;
+  for CaseIndex := 0 to 6 do begin
+    G := StackGenome(CaseIndex); N := TNeuralNet.Create(G);
+    try
+      Loss := N.Gradient(X, 0.27, Grad); MaxError := 0;
+      for I := 0 to High(N.Weights) do begin
+        Old := N.Weights[I]; N.Weights[I] := Old + 1e-5; L1 := 0.5 * Sqr(N.Predict(X) - 0.27);
+        N.Weights[I] := Old - 1e-5; L2 := 0.5 * Sqr(N.Predict(X) - 0.27);
+        N.Weights[I] := Old; Numeric := (L1 - L2) / 2e-5;
+        MaxError := Max(MaxError, Abs(Grad[I] - Numeric));
+      end;
+      WriteLn('Stack ', CaseIndex, ' gradient max error = ', MaxError:0:10);
+      Check(MaxError < 1e-6, 'stack gradients: ' + TopologyText(G));
+      for I := 1 to 200 do N.Train(X, 0.27);
+      Check(0.5 * Sqr(N.Predict(X) - 0.27) < Max(1e-12, Loss * 0.1), 'stack learns target');
+      N.Save(TestDir + 'stack.rnn'); Prediction := N.Predict(X);
+      Loaded := TNeuralNet.Load(TestDir + 'stack.rnn');
+      try
+        Check(SameTopology(G, Loaded.Genome) and (Abs(Prediction - Loaded.Predict(X)) < 1e-12), 'stack topology and weights round trip');
+        Check(Abs(Loaded.Velocity[High(Loaded.Velocity)] - N.Velocity[High(N.Velocity)]) < 1e-12, 'stack momentum round trip');
+      finally Loaded.Free; end;
+      Clone := N.Clone;
+      try Clone.Weights[0] := Clone.Weights[0] + 1; Check(Clone.Weights[0] <> N.Weights[0], 'stack clone owns its weights');
+      finally Clone.Free; end;
+    finally N.Free; end;
+  end;
+  F := TMemIniFile.Create(TestDir + 'stack.rnn');
+  try F.WriteInteger('Layer1', 'Neurons', 4); F.UpdateFile; finally F.Free; end;
+  Bad := False; Loaded := nil;
+  try Loaded := TNeuralNet.Load(TestDir + 'stack.rnn'); except Bad := True; end;
+  Loaded.Free; Check(Bad, 'mismatched topology checkpoint rejected');
+end;
+
+procedure TestStackPopulation(GPU: Boolean);
+var Data: TMarketData; P: TPopulation; Config: TRunConfig; S: TRunSnapshot;
+  G: TGenome; N: TNeuralNet; Started: QWord; Changed: Boolean; I: Integer;
+begin
+  Data := TMarketData.Create;
+  try
+    Data.MakeDemo(800, 17); Config := DefaultRunConfig;
+    G := StackGenome(3, GPU); G.WindowSize := 4;
+    Config.CustomTopology := True; Config.TopologyGPU := GPU;
+    Config.LayerCount := G.LayerCount; Config.Layers := G.Layers;
+    Config.Population := 4; Config.Workers := 2; Config.Generations := 3;
+    Config.EpochsPerGeneration := 1; Config.SamplesPerEpoch := 16;
+    Config.WindowSize := G.WindowSize; Config.Mutation := 1; Config.TopologyMutation := True;
+    P := TPopulation.Create(Data, Config);
+    try
+      P.Start; Started := GetTickCount64;
+      repeat
+        Sleep(25); S := P.Snapshot;
+        if GetTickCount64 - Started > 90000 then begin P.RequestStop; raise Exception.Create('Stack population timeout'); end;
+      until S.Finished;
+      Check(S.ErrorText = '', 'stack population: ' + S.ErrorText);
+      Check(S.CompletedJobs = S.TotalJobs, 'stack population completed');
+      Changed := False;
+      for I := 0 to High(S.Scores) do if not SameTopology(G, S.Scores[I].Genome) then Changed := True;
+      Check(Changed, 'genetics changes stack topology');
+      N := P.ChampionCopy;
+      try Check(Assigned(N) and (N.Genome.Kind = nkStack), 'stack champion retained'); finally N.Free; end;
+    finally P.Free; end;
+    Config.TopologyMutation := False; Config.Generations := 2;
+    P := TPopulation.Create(Data, Config);
+    try
+      P.Start; Started := GetTickCount64;
+      repeat
+        Sleep(25); S := P.Snapshot;
+        if GetTickCount64 - Started > 90000 then begin P.RequestStop; raise Exception.Create('Locked stack timeout'); end;
+      until S.Finished;
+      Check(S.ErrorText = '', 'locked stack trains');
+      Changed := False;
+      for I := 0 to High(S.Scores) do if not SameTopology(G, S.Scores[I].Genome) then Changed := True;
+      Check(not Changed, 'disabled topology mutation preserves every layer');
+    finally P.Free; end;
+  finally Data.Free; end;
+end;
+
+procedure TestStackGPU;
+var N, Clone, Loaded: TNeuralNet; G: TGenome; X, BX, BY: TVector;
+  I, K, C: Integer; Before, After, Expected: Double; Graph: TTopologyGraph;
+begin
+  for C := 0 to 3 do begin
+    G := StackGenome(C, True); N := TNeuralNet.Create(G);
+    try
+      Graph := TTopologyGraph.Create(G);
+      try Check(Graph.ParameterCount=Length(N.Weights),'CUDA graph matches actual parameter count'); finally Graph.Free; end;
+      SetLength(X, G.WindowSize * FeatureCount);
+      for I := 0 to High(X) do X[I] := Sin(I * 0.37) * 0.3;
+      Before := Sqr(N.Predict(X) - 0.25);
+      SetLength(BX, Length(X) * 8); SetLength(BY, 8);
+      for K := 0 to 7 do begin
+        BY[K] := 0.25; for I := 0 to High(X) do BX[K * Length(X) + I] := X[I];
+      end;
+      for I := 1 to 80 do N.TrainBatch(BX, BY, 8);
+      After := Sqr(N.Predict(X) - 0.25);
+      Check(After < Max(1e-6, Before * 0.1), 'CUDA stack learns: ' + TopologyText(G));
+      Expected := N.Predict(X); Clone := N.Clone;
+      try Check(Abs(Clone.Predict(X) - Expected) < 1e-6, 'CUDA graph clone'); finally Clone.Free; end;
+      N.Save(TestDir + 'gpu-stack.rnn'); Loaded := TNeuralNet.Load(TestDir + 'gpu-stack.rnn');
+      try Check(SameTopology(Loaded.Genome, G) and (Abs(Loaded.Predict(X) - Expected) < 1e-6), 'CUDA graph topology round trip');
+      finally Loaded.Free; end;
+    finally N.Free; end;
+  end;
+  TestStackPopulation(True);
+end;
+
+procedure TestTopologyGraph;
+var G: TGenome; Graph: TTopologyGraph; Net: TNeuralNet;
+  CaseIndex,I,HCount,CCount,Units,Inputs: Integer; RecLinks,CellLinks: Int64;
+begin
+  for CaseIndex := 0 to 6 do begin
+    G := StackGenome(CaseIndex); Graph := TTopologyGraph.Create(G); Net := TNeuralNet.Create(G);
+    try
+      HCount := 0; CCount := 0; Units := 0; Inputs := 0; RecLinks := 0; CellLinks := 0;
+      for I := 0 to High(Graph.Nodes) do case Graph.Nodes[I].Role of
+        nrUnit: Inc(Units); nrPreviousH: Inc(HCount); nrPreviousC: Inc(CCount); nrInput: Inc(Inputs);
+      end;
+      for I := 0 to High(Graph.Groups) do with Graph.Groups[I] do begin
+        if Role=lrRecurrent then Inc(RecLinks,Int64(SourceCount)*TargetCount);
+        if Role=lrCell then begin Check(Diagonal,'LSTM memory is diagonal'); Inc(CellLinks,SourceCount); end;
+      end;
+      Check(Graph.ParameterCount=Length(Net.Weights),'graph matches actual model parameters');
+      Check(Units=HiddenNeuronCount(G),'graph contains every hidden unit');
+      Check(Inputs=Graph.InputCount,'graph input count');
+      Check(CellLinks=CCount,'one memory edge per LSTM cell');
+      Check((HCount=0)=(RecLinks=0),'recurrent edges exist exactly for recurrent layers');
+      if CaseIndex=3 then Check((RecLinks=9) and (CCount=3),'LSTM full recurrent matrix and three memories');
+    finally Graph.Free; Net.Free; end;
+  end;
+  G := StackGenome(0); G.Layers[0].Neurons := 31; G.Layers[1].Neurons := 17;
+  Graph := TTopologyGraph.Create(G);
+  try
+    Check((Graph.UnitCount=48) and (Length(Graph.Nodes)=15+48+3+1),'no eight-neuron truncation');
+    Check(Graph.LinkCount=15*31+31+31*17+17+17+1,'all feedforward and bias edges');
+  finally Graph.Free; end;
+  G := StackGenome(3); G.LayerCount := MaxHiddenLayers;
+  for I := 0 to G.LayerCount-1 do begin G.Layers[I].Kind := lkLSTM; G.Layers[I].Neurons := 32; G.Layers[I].Activation := acTanh; end;
+  Graph := TTopologyGraph.Create(G);
+  try Check((Graph.UnitCount=1024) and (Graph.Genome.LayerCount=32),'full 32-layer topology retained'); finally Graph.Free; end;
+end;
+
+procedure TestPreferences;
+var Name: string; A,B: TPreferenceStore; Lock: TFileStream; I: Integer; Files: TSearchRec;
+begin
+  Name := TestDir + 'locked-settings.ini';
+  if FileExists(Name) then DeleteFile(Name);
+  A := TPreferenceStore.Create(Name);
+  try
+    Check(A.Loaded,'new preference store opens');
+    for I := 1 to 60 do A.Ini.WriteInteger('Topology','Unit'+IntToStr(I),I);
+    A.Ini.WriteString('Unknown','Preserve','yes');
+    Check(not FileExists(Name),'preference edits stay in memory until commit');
+    Check(A.Save,'settings commit succeeds');
+  finally A.Free; end;
+  A := TPreferenceStore.Create(Name);
+  try
+    Check(A.Loaded and (A.Ini.ReadInteger('Topology','Unit60',0)=60),'settings complete round trip');
+    Lock := TFileStream.Create(Name,fmOpenReadWrite or fmShareExclusive);
+    try
+      B := TPreferenceStore.Create(Name);
+      try
+        Check(not B.Loaded,'locked settings return fallback without exception');
+        Check(B.Ini.ReadInteger('Topology','Unit60',99)=99,'locked settings use defaults');
+        B.Ini.WriteInteger('Topology','Unit60',999);
+        Check(not B.Save,'failed startup cannot overwrite original preferences');
+      finally B.Free; end;
+      A.Ini.WriteInteger('Topology','Unit60',777);
+      Check(not A.Save,'locked commit leaves original file intact');
+    finally Lock.Free; end;
+    B := TPreferenceStore.Create(Name);
+    try Check(B.Ini.ReadInteger('Topology','Unit60',0)=60,'failed commit preserves previous contents'); finally B.Free; end;
+    Check(A.Save,'commit succeeds once lock is released');
+  finally A.Free; end;
+  A := TPreferenceStore.Create(Name);
+  try Check((A.Ini.ReadInteger('Topology','Unit60',0)=777) and
+    (A.Ini.ReadString('Unknown','Preserve','')='yes'),'retry preserves complete settings and unknown keys'); finally A.Free; end;
+  I := FindFirst(Name + '.*.tmp',faAnyFile,Files);
+  if I=0 then FindClose(Files);
+  Check(I<>0,'no leftover settings transaction files');
+end;
+
+begin
+  try
+    TestDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'test-data' + DirectorySeparator;
+    ForceDirectories(TestDir);
+    TestGradients;
+    TestDataAndPersistence;
+    TestPopulation;
+    TestBridge;
+    TestHST;
+    TestStackCPU;
+    TestStackPopulation(False);
+    TestTopologyGraph;
+    TestPreferences;
+    if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin TestGPU; TestStackGPU; end;
+    WriteLn('PASS: ', Passed, ' checks');
+  except on E: Exception do begin WriteLn(E.ClassName, ': ', E.Message); Halt(1); end; end;
+end.

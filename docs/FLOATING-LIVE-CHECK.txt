@@ -1,0 +1,4 @@
+Floating prediction detail / MT5 demo / BTCUSD M1 / GPU LSTM
+Observed frames: 40
+Distinct displayed forecasts: 39
+Maximum difference from repeated model inference: 0

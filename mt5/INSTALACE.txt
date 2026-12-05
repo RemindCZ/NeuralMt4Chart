@@ -1,0 +1,29 @@
+NN-Remind / místní datový můstek
+
+1. MetaTrader 5: Soubor > Otevřít složku dat.
+2. Do MQL5\Experts zkopíruj NNRemind_Bridge.ex5.
+3. V Navigátoru obnov seznam strategií a přetáhni NNRemind_Bridge na graf.
+4. Přihlas se ke svému účtu a počkej na historii. Je potřeba alespoň 400 svíček.
+5. Lazarus: Predikce / LIVE > Připojit MT5.
+6. Historie MT5 → učení připraví data pro novou populaci. Potom Spustit.
+
+Můstek pouze čte tržní data a zapisuje místní soubory. Nevolá OrderSend,
+CTrade ani jiné obchodní API a nepotřebuje DLL import. Běh timeru nevyžaduje
+povolení automatického obchodování. Přihlašovací údaje patří pouze do MT5.
+
+InpHistoryBars: počet uzavřených svíček, výchozí 6000.
+InpRefreshMilliseconds: interval, výchozí 250 ms, minimum 100 ms.
+InpFolder: podadresář Common\Files; výchozí NNRemind.
+Každý připojený graf potřebuje vlastní InpFolder, pokud běží současně.
+
+Cesta se zobrazuje v komentáři grafu. V Lazarusu lze vybrat jinou cestu
+v poli Místní můstek. Před změnou cesty se nejprve odpoj.
+
+Soubor bars.csv obsahuje pouze uzavřené svíčky. quote.ini nese aktuální
+BID/ASK, stáří ticku a rozepsanou svíčku. Příjemce pozná ztrátu spojení
+a stáří souboru; ponechaný poslední graf není důkaz živého přísunu.
+
+Zdroj NNRemind_Bridge.mq5 lze otevřít a přeložit v MetaEditoru (F7).
+Na každé nové instalaci nebo po výměně EX5 obnov seznam strategií.
+
+Dokumentace protokolu a chování grafu: ../docs/README.txt.

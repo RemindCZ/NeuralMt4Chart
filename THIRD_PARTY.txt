@@ -1,0 +1,23 @@
+NN-Remind / dependencies
+
+Lazarus LCL and Free Pascal runtime
+  https://www.lazarus-ide.org/
+  https://www.freepascal.org/
+  LGPL with the project-specific linking exceptions supplied by those projects.
+  No Lazarus or FPC installation is modified by the build scripts.
+
+GPU LSTM extension: RemindCZ/MQL5GPULibrary_LSTM
+  https://github.com/RemindCZ/MQL5GPULibrary_LSTM
+  Source commit: 1c36d029aa5a7be82fe29930cacd2373c69cae55
+  MIT. Full license: docs/LICENSE-MQL5GPULibrary_LSTM.txt.
+  Source is kept under external/MQL5GPULibrary_LSTM; Pascal ABI adapter is
+  src/rf_lstm.pas. The supplied binary uses the classic CUDA DN_* interface.
+
+NVIDIA CUDA / cuBLAS / cuRAND and Microsoft Visual C++ runtime
+  Required by the optional x64 GPU extension; installed separately.
+  Runtime DLLs from the system/toolkit are not included in this archive.
+
+MetaTrader 5
+  Installed separately. Only the local read-only EA source and its compiled
+  EX5 are included. No account credentials or terminal account database belong
+  to the application distribution.

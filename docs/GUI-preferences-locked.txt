@@ -1,0 +1,12 @@
+13:38:04  Nastavení je nedostupné; používám výchozí hodnoty. Unable to open file "H:\NeuralMTChartNewProjekt\bin\preferences-check\workbench.ini": Proces nemá přístup k souboru, neboť jej právě využívá jiný proces.
+13:38:04  Data: SYNTHETIC / H1 / 2015 | 1600 | 2015-01-05 .. 2015-03-12
+13:38:04  Syntetická demonstrace obsahuje pravidelný signál; nedokládá predikci skutečného trhu.
+13:38:04  NN-Remind připraven. BPN / RNN / GRU v Pascalu; LSTM přes RemindCZ CUDA DLL.
+13:38:05  START seed=2015 / populace=4 / workers=2 / generace=2 / η=3.0000000000000001E-003
+13:38:06  Experiment complete
+13:38:06  Šampion #6 Vlastni sit / validace MSE 1,036819 / skill 3,8 %
+13:38:06  TEST: skill 2,68 % / změna 0,00 % / obchody 0
+SMOKE model=True rows=312
+SMOKE floating prediction window rendered
+SMOKE topology: Elman RNN(4)/tanh > LSTM(3) > Dense / BPN(2)/sigmoid
+SMOKE topology layers=3 units=9 parameters=147 model_parameters=147

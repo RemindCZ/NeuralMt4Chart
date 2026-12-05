@@ -1,0 +1,41 @@
+name: Portable checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure CPU tests
+        if: runner.os != 'Windows'
+        run: cmake -S . -B build -DDN_BUILD_CUDA=OFF
+      - name: Configure Windows with the release ONNX SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdk = 'onnxruntime-win-x64-1.23.2'
+          $archive = Join-Path $env:RUNNER_TEMP "$sdk.zip"
+          Invoke-WebRequest "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/$sdk.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '0B38DF9AF21834E41E73D602D90DB5CB06DBD1CA618948B8F1D66D607AC9F3CD') { throw 'Unexpected SDK SHA-256' }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          cmake -S . -B build -A x64 -DDN_BUILD_CUDA=OFF "-DDN3_ORT_ROOT=$env:RUNNER_TEMP/$sdk"
+      - name: Build
+        run: cmake --build build --config Release --parallel 2
+      - name: Test validation, checkpoint parsing and ABI contracts
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Build and exercise the offline MT5 installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\tests\test_graph_training.ps1 -Trainer build/Release/DNForecast-Train.exe
+          .\tools\package_forecast.ps1 -OrtSdk "$env:RUNNER_TEMP/onnxruntime-win-x64-1.23.2" -OutputDirectory build/client
+          $zip = 'build/client/DNForecast-3.3.0-win-x64.zip'
+          .\tools\build_mt5_installer.ps1 -ReleaseZip $zip -OutputDirectory build/installer
+          .\tests\test_mt5_installer.ps1 -Setup build/installer/DNForecast-3.3.0-MT5-Setup.exe -ReleaseZip $zip -InteractiveSmoke
+          .\tests\test_studio.ps1 -Studio build/Release/DNForecast-Studio.exe

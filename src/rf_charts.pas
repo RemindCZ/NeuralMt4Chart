@@ -1,0 +1,243 @@
+unit rf_charts;
+
+{$mode objfpc}{$H+}{$codepage utf8}
+
+interface
+
+uses Classes, SysUtils, Math, Types, Graphics, Controls, rf_types, rf_data;
+
+type
+  TChartMode = (cmLines, cmCandles, cmWeights);
+  TLabChart = class(TCustomControl)
+  public
+    TitleText, Subtitle, LegendA, LegendB: string;
+    A, B: TVector;
+    Market: TMarketData;
+    Mode: TChartMode;
+    constructor Create(AOwner: TComponent); override;
+    procedure Paint; override;
+  end;
+  TForecastChart = class(TCustomControl)
+  public
+    Market: TMarketData;
+    CursorIndex, WindowLength, Horizon: Integer;
+    ShowWindow, HasForecast: Boolean;
+    ForecastPrice: Double;
+    Historical, Inputs: TVector;
+    CaptionText, DetailText: string;
+    constructor Create(AOwner: TComponent); override;
+    procedure Paint; override;
+  end;
+
+implementation
+
+const
+  Bg = $211A14;
+  GridColor = $3B3126;
+  TextColor = $B5C4CB;
+  Green = $91D6A0;
+  Amber = $67B6E9;
+
+constructor TLabChart.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner); DoubleBuffered := True;
+  Mode := cmLines; Color := Bg;
+end;
+
+constructor TForecastChart.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner); DoubleBuffered := True;
+  WindowLength := 24; Horizon := 1; ShowWindow := True;
+end;
+
+function PriceLabel(Value: Double): string;
+begin
+  if Abs(Value) >= 100 then Result := FormatFloat('0.00', Value)
+  else Result := FormatFloat('0.00000', Value);
+end;
+
+procedure TForecastChart.Paint;
+const FeatureNames: array[0..4] of string = ('log C', 'body', 'range', 'd VOL', 'C pos.');
+var R: TRect; A, B, MaxIndex, I, X, Y, X2, Y2, K, J, HeatHeight, Level: Integer;
+  Lo, Hi, Span, V: Double; Candle: TBar; C: TColor; FirstPoint: Boolean;
+  PaintBars: TBars; Count: Integer;
+  function PX(Index: Integer): Integer;
+  begin Result := R.Left + Round((Index - A) * (R.Right - R.Left) / Max(1, MaxIndex - A)); end;
+  function PY(Value: Double): Integer;
+  begin Result := R.Bottom - Round((Value - Lo) * (R.Bottom - R.Top) / Span); end;
+begin
+  Canvas.Brush.Color := Bg; Canvas.FillRect(ClientRect);
+  Canvas.Font.Name := 'Tahoma'; Canvas.Font.Size := 11; Canvas.Font.Style := [fsBold]; Canvas.Font.Color := TextColor;
+  Canvas.TextOut(16, 12, CaptionText);
+  Canvas.Font.Size := 9; Canvas.Font.Style := []; Canvas.Font.Color := $A3A296;
+  Canvas.TextOut(16, 36, DetailText);
+  if not Assigned(Market) then Exit;
+  { Drz referenci po cely Paint: zivy mustek smi mezitim vymenit historii. }
+  PaintBars := Market.Bars; Count := Length(PaintBars);
+  if Count = 0 then Exit;
+  HeatHeight := 0;
+  if ShowWindow and (Length(Inputs) = WindowLength * FeatureCount) then HeatHeight := 106;
+  R := Rect(90, 72, Width - 36, Height - 70 - HeatHeight);
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
+  CursorIndex := Max(0, Min(Count - 1, CursorIndex));
+  A := Max(0, CursorIndex - 139); B := Min(Count - 1, CursorIndex + Horizon + 8);
+  MaxIndex := Max(CursorIndex + Horizon + 12, B);
+  Lo := 1e100; Hi := -1e100;
+  for I := A to B do begin
+    if (I < 0) or (I >= Count) then raise Exception.CreateFmt('Forecast bounds: I=%d A=%d B=%d count=%d', [I,A,B,Count]);
+    Lo := Min(Lo, PaintBars[I].Low); Hi := Max(Hi, PaintBars[I].High);
+    if (I < Length(Historical)) and (Historical[I] > 0) then begin
+      Lo := Min(Lo, Historical[I]); Hi := Max(Hi, Historical[I]);
+    end;
+  end;
+  if HasForecast then begin Lo := Min(Lo, ForecastPrice); Hi := Max(Hi, ForecastPrice); end;
+  Span := Max(1e-8, Hi - Lo); Lo := Lo - Span * 0.12; Hi := Hi + Span * 0.12; Span := Hi - Lo;
+  if ShowWindow then begin
+    X := PX(Max(A, CursorIndex - WindowLength + 1)); X2 := PX(CursorIndex);
+    Canvas.Brush.Color := $443626; Canvas.FillRect(Rect(X - 2, R.Top, X2 + 3, R.Bottom));
+    Canvas.Font.Color := Amber; Canvas.TextOut(X + 4, R.Top + 5, 'VSTUPNÍ OKNO / ' + IntToStr(WindowLength));
+  end;
+  Canvas.Brush.Color := Bg; Canvas.Font.Name := 'Consolas'; Canvas.Font.Size := 9;
+  for I := 0 to 5 do begin
+    Y := R.Top + (R.Bottom - R.Top) * I div 5;
+    Canvas.Pen.Color := GridColor; Canvas.Line(R.Left, Y, R.Right, Y);
+    Canvas.Font.Color := TextColor; Canvas.TextOut(7, Y - 6, PriceLabel(Hi - Span * I / 5));
+  end;
+  K := Max(1, (R.Right - R.Left) div Max(1, MaxIndex - A) div 3);
+  for I := A to B do begin
+    Candle := PaintBars[I]; if Candle.Close >= Candle.Open then C := Green else C := $7776D5;
+    if I > CursorIndex then C := $777777;
+    X := PX(I); Canvas.Pen.Color := C; Canvas.Brush.Color := C;
+    Canvas.Line(X, PY(Candle.High), X, PY(Candle.Low));
+    Y := PY(Max(Candle.Open, Candle.Close)); Y2 := Max(Y + 1, PY(Min(Candle.Open, Candle.Close)));
+    Canvas.Rectangle(X - K, Y, X + K + 1, Y2 + 1);
+  end;
+  FirstPoint := True; Canvas.Pen.Width := 2; Canvas.Pen.Color := $E9C06D;
+  for I := A to Min(B, High(Historical)) do
+    if (Historical[I] > 0) and (I <= CursorIndex) then begin
+      if FirstPoint then Canvas.MoveTo(PX(I), PY(Historical[I])) else Canvas.LineTo(PX(I), PY(Historical[I]));
+      FirstPoint := False;
+    end;
+  Canvas.Pen.Width := 1; Canvas.Pen.Style := psDash; Canvas.Pen.Color := Amber;
+  X := PX(CursorIndex); Canvas.Line(X, R.Top, X, R.Bottom); Canvas.Pen.Style := psSolid;
+  if HasForecast then begin
+    X2 := PX(CursorIndex + Horizon); Y2 := PY(ForecastPrice);
+    Canvas.Pen.Width := 3; Canvas.Pen.Color := Amber;
+    Canvas.Line(X, PY(PaintBars[CursorIndex].Close), X2, Y2);
+    Canvas.Brush.Color := Amber; Canvas.Ellipse(X2 - 5, Y2 - 5, X2 + 5, Y2 + 5);
+    Canvas.Pen.Width := 1; Canvas.Brush.Color := Bg; Canvas.Font.Color := Amber;
+    Canvas.TextOut(Min(X2 + 9, Width - 170), Max(R.Top + 22, Y2 - 20), PriceLabel(ForecastPrice));
+  end;
+  Canvas.Brush.Color := Bg; Canvas.Font.Color := TextColor;
+  Canvas.TextOut(R.Left, R.Bottom + 8, FormatDateTime('dd.mm.yy hh:nn', PaintBars[A].Time));
+  Canvas.TextOut(Max(R.Left, PX(CursorIndex) - 70), R.Bottom + 8, FormatDateTime('dd.mm.yy hh:nn', PaintBars[CursorIndex].Time));
+  if HeatHeight > 0 then begin
+    Canvas.Font.Size := 8; Canvas.Font.Color := TextColor;
+    Canvas.TextOut(R.Left, R.Bottom + 29, 'VSTUP SÍTĚ / čas → / normalizované příznaky / zelená + / červená −');
+    for J := 0 to FeatureCount - 1 do begin
+      Y := R.Bottom + 48 + J * 12; Canvas.Brush.Color := Bg; Canvas.Font.Color := TextColor;
+      Canvas.TextOut(16, Y - 1, FeatureNames[J]);
+      for I := 0 to WindowLength - 1 do begin
+        V := Inputs[I * FeatureCount + J]; Level := Round(Clamp(Abs(V) / 3, 0, 1) * 170);
+        if V >= 0 then C := RGBToColor(25, 45 + Level, 45 + Level div 2)
+        else C := RGBToColor(60 + Level, 35, 40);
+        X := R.Left + I * (R.Right - R.Left) div WindowLength;
+        X2 := R.Left + (I + 1) * (R.Right - R.Left) div WindowLength;
+        Canvas.Brush.Color := C; Canvas.FillRect(Rect(X, Y, X2 - 1, Y + 10));
+      end;
+    end;
+  end;
+  Canvas.Brush.Color := Bg; Canvas.Font.Name := 'Tahoma'; Canvas.Font.Size := 9;
+  Canvas.Font.Color := $E9C06D; Canvas.TextOut(16, Height - 29, 'Modrá: historické přepočty modelu');
+  Canvas.Font.Color := Amber; Canvas.TextOut(276, Height - 29, 'Žlutá: predikce z vybraného okamžiku');
+  Canvas.Font.Color := $999999; Canvas.TextOut(590, Height - 29, 'Šedá: následná skutečnost v historii');
+end;
+
+procedure TLabChart.Paint;
+var R: TRect; I, J, N, X, Y, X2, Y2, Start, Finish, Cols, Cell, K: Integer;
+  MinV, MaxV, Span, V, OpenV, CloseV: Double; C: TColor;
+  function PX(Index, Count: Integer): Integer;
+  begin Result := R.Left + Round(Index * (R.Right - R.Left) / Max(1, Count - 1)); end;
+  function PY(Value: Double): Integer;
+  begin Result := R.Bottom - Round((Value - MinV) / Span * (R.Bottom - R.Top)); end;
+  procedure LineSeries(const Values: TVector; ColorValue: TColor);
+  var T, Step: Integer;
+  begin
+    if Length(Values) = 0 then Exit;
+    Canvas.Pen.Color := ColorValue; Canvas.Pen.Width := 1;
+    Step := Max(1, Length(Values) div Max(1, R.Right - R.Left));
+    T := 0; Canvas.MoveTo(PX(0, Length(Values)), PY(Values[0]));
+    while T < Length(Values) do begin
+      Canvas.LineTo(PX(T, Length(Values)), PY(Values[T])); Inc(T, Step);
+    end;
+  end;
+begin
+  Canvas.Brush.Color := Bg; Canvas.FillRect(ClientRect);
+  Canvas.Font.Name := 'Tahoma'; Canvas.Font.Size := 9;
+  Canvas.Font.Style := [fsBold]; Canvas.Font.Color := TextColor;
+  Canvas.TextOut(12, 10, TitleText);
+  Canvas.Font.Style := []; Canvas.Font.Size := 8; Canvas.Font.Color := $8E8B80;
+  Canvas.TextOut(12, 29, Subtitle);
+  R := Rect(62, 54, Width - 14, Height - 29);
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
+  if Mode = cmWeights then begin
+    if Length(A) = 0 then Exit;
+    Cols := 32; Cell := Max(2, Min((Width - 28) div Cols, (Height - 60) div 16));
+    for I := 0 to Min(511, High(A)) do begin
+      V := Clamp(Abs(A[I]) * 2, 0, 1);
+      if A[I] >= 0 then C := RGBToColor(35, 55 + Round(V * 150), 74)
+      else C := RGBToColor(60 + Round(V * 175), 65, 50);
+      X := 14 + (I mod Cols) * Cell; Y := 52 + (I div Cols) * Cell;
+      Canvas.Brush.Color := C; Canvas.FillRect(Rect(X, Y, X + Cell - 1, Y + Cell - 1));
+    end;
+    Exit;
+  end;
+  MinV := 1e100; MaxV := -1e100; N := Length(A); Start := 0; Finish := -1;
+  if (Mode = cmCandles) and Assigned(Market) then begin
+    Finish := High(Market.Bars); Start := Max(0, Finish - 119); N := Finish - Start + 1;
+    for I := Start to Finish do begin
+      MinV := Min(MinV, Market.Bars[I].Low); MaxV := Max(MaxV, Market.Bars[I].High);
+    end;
+  end else begin
+    for I := 0 to High(A) do if Finite(A[I]) then begin MinV := Min(MinV, A[I]); MaxV := Max(MaxV, A[I]); end;
+    for I := 0 to High(B) do if Finite(B[I]) then begin MinV := Min(MinV, B[I]); MaxV := Max(MaxV, B[I]); end;
+  end;
+  if (N = 0) or (MaxV < MinV) then begin
+    Canvas.Font.Color := $8E8B80; Canvas.TextOut(R.Left, R.Top + 35, 'Čekám na data experimentu…'); Exit;
+  end;
+  Span := Max(1e-8, MaxV - MinV); MinV := MinV - Span * 0.08; MaxV := MaxV + Span * 0.08;
+  Span := MaxV - MinV;
+  Canvas.Font.Name := 'Consolas'; Canvas.Font.Size := 8;
+  for I := 0 to 4 do begin
+    Y := R.Top + (R.Bottom - R.Top) * I div 4;
+    Canvas.Pen.Color := GridColor; Canvas.Line(R.Left, Y, R.Right, Y);
+    Canvas.Font.Color := $8E8B80;
+    Canvas.TextOut(5, Y - 6, FormatFloat('0.####', MaxV - Span * I / 4));
+  end;
+  for I := 0 to 6 do begin
+    X := R.Left + (R.Right - R.Left) * I div 6;
+    Canvas.Pen.Color := GridColor; Canvas.Line(X, R.Top, X, R.Bottom);
+  end;
+  if Mode = cmCandles then begin
+    K := Max(1, (R.Right - R.Left) div Max(1, N) div 3);
+    for I := Start to Finish do begin
+      OpenV := Market.Bars[I].Open; CloseV := Market.Bars[I].Close;
+      if CloseV >= OpenV then C := Green else C := $7776D5;
+      X := PX(I - Start, N); Canvas.Pen.Color := C; Canvas.Brush.Color := C;
+      Canvas.Line(X, PY(Market.Bars[I].High), X, PY(Market.Bars[I].Low));
+      Y := PY(Max(OpenV, CloseV)); Y2 := Max(Y + 1, PY(Min(OpenV, CloseV)));
+      Canvas.Rectangle(X - K, Y, X + K + 1, Y2 + 1);
+    end;
+    Canvas.Brush.Color := Bg; Canvas.Font.Color := TextColor;
+    Canvas.TextOut(R.Left, Height - 20, FormatDateTime('dd.mm.yy hh:nn', Market.Bars[Start].Time));
+    Canvas.TextOut(Max(R.Left, Width - 140), Height - 20, FormatDateTime('dd.mm.yy hh:nn', Market.Bars[Finish].Time));
+  end else begin
+    LineSeries(A, Green); LineSeries(B, Amber);
+    Canvas.Brush.Color := Bg; Canvas.Font.Color := Green;
+    Canvas.TextOut(R.Left, Height - 20, LegendA);
+    X2 := R.Left + Canvas.TextWidth(LegendA) + 22;
+    Canvas.Font.Color := Amber; Canvas.TextOut(X2, Height - 20, LegendB);
+  end;
+end;
+
+end.

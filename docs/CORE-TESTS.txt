@@ -1,0 +1,14 @@
+BPN gradient max error = 0.0000000000
+Elman RNN gradient max error = 0.0000000001
+GRU gradient max error = 0.0000000000
+Champion validation skill = 0.8318
+Stack 0 gradient max error = 0.0000000000
+Stack 1 gradient max error = 0.0000000001
+Stack 2 gradient max error = 0.0000000000
+Stack 3 gradient max error = 0.0000000000
+Stack 4 gradient max error = 0.0000000000
+Stack 5 gradient max error = 0.0000000000
+Stack 6 gradient max error = 0.0000000001
+CUDA library version = 20300
+CUDA squared error before=0.13707803 after=0.00001336
+PASS: 169 checks

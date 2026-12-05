@@ -1,0 +1,110 @@
+NN-Remind / ověření sestavení a chování
+
+PŘEKLADAČE
+Lazarus 1.6.2 + FPC 3.0.0, i386-win32: CPU verze.
+Lazarus 3.0RC1 + FPC 3.2.2, x86_64-win64: CPU a rozšíření CUDA LSTM.
+Projekt vyžaduje standardní LCL, bez externích grafových balíčků.
+
+KONZOLOVÉ TESTY
+138 kontrol CPU/dat/můstku/topologie, 169 s přepínačem --gpu.
+Debug sestavení s kontrolou rozsahů, přetečení a I/O prošlo.
+
+- Numerická kontrola všech vah BPN, Elman RNN a GRU: odchylka gradientu
+  pod 1e-6 (naměřené maximum přibližně 1e-10).
+- Učení jednoduchého cíle, přesný round-trip vah a CPU momenta.
+- Import MT5 tabulátorového CSV, HST 400 a 401, časy/OHLC/spread.
+- Odmítnutí duplicitních časů a neúplného HST.
+- Oddělení tréninku/validace, scaler nezávislý na testových cenách.
+- Paralelní genetická populace, generace, archiv šampiona, pause/stop.
+- Chronologický testovací report, počty řádků a konečné hodnoty.
+- Můstek: čerstvý demo tick, starý tick, odpojení, jednorázový import
+  historie, odmítnutí cesty mimo složku a nesouladu historie s kotací.
+
+GPU LSTM
+NVIDIA RTX 3060, CUDA 13, Visual Studio 2022, DN ABI 20300.
+Knihovna sestavena ze zdroje, commit uveden v THIRD_PARTY.txt.
+Deterministická inicializace; nezávislé klony, mutace a soubory modelu.
+Při testu opakovaného cíle klesla čtvercová chyba z 0.13707803 na
+0.00001336 po 80 minibatchích. To je kontrola optimalizace na malém
+problému, nikoli výsledek obchodní strategie.
+Tři LSTM modely / dva workers / dvě generace: všechny epochy dokončeny.
+
+SKUTEČNÝ MT5 PŘENOS
+Autorizovaný demo účet na CapitalPointTrading-Demo, BTCUSD M1.
+Můstek načetl 6000 uzavřených svíček a publikoval měnící se kotace.
+LSTM experiment: 3 jedinci, 2 workers, 2 generace, 2 epochy, 64 vzorků.
+Celkem 20 živých predikcí po 250 ms, u všech zaznamenána čerstvá kotace
+a změna BID proti počátku. Viz LIVE-VALIDATION.txt a LIVE-PREDICTIONS.csv.
+Tento krátký integrační běh nepřekonal baseline nulového výnosu:
+validační MSE 1.9116773752, baseline MSE 1.8987362292.
+Ověřuje funkční příjem dat a výpočet, ne obchodní výhodu.
+Žádné obchodní API nebylo voláno. EA neobsahuje obchodní operace.
+
+GUI
+Ověřeno otevření okna, dokončení genetické populace, validační graf,
+přehrávání historie s následující skutečností, posuvné okno,
+normalizovaná vstupní matice a živá LSTM predikce z demo MT5.
+Automatický --smoke: trénink, šampion, test mimo učení a export CSV.
+Syntetický smoke report je pouze kontrola aplikace.
+Regresní GUI test s --smoke --data=... --model=... --live záměrně vynucuje
+nový snímek historie při každém timeru. Tři po sobě jdoucí běhy skončily
+bez pádu. Graf drží referenci na vykreslovanou sadu svíček po celý Paint;
+výměna živé historie ani uzavírání formuláře ji nesmí předčasně uvolnit.
+Samostatně ověřeno běžné uzavření okna při aktivním živém přísunu a LSTM
+modelu, bez nové výjimky. Ověřeno zapnutí/vypnutí posuvného okna v GUI.
+
+PLOVOUCÍ DETAIL
+Samostatné okno F8: živá cena, bodová projekce, normalizovaná vstupní matice,
+minutová stopa skutečně pozorovaných odhadů, přepínač Vždy navrchu.
+Ověřeno zavření a opětovné otevření F8, vypnutí posuvného okna,
+změna připnutí a ukončení laboratoře s otevřeným detailem.
+Detail pokračuje při minimalizované laboratoři; tlačítko Laboratoř ji obnoví.
+Historický i živý --smoke --prediction-window dokončil učení, vykreslení,
+test a export bez výjimky. Živý smoke vynucuje výměnu historie každý timer.
+V kontrolním sestavení bylo zachyceno 40 snímků GPU LSTM, 39 odlišných
+predikcí. Největší rozdíl zobrazené hodnoty proti opakované inferenci téhož
+modelu nad předanými vstupy byl 0. Viz FLOATING-LIVE-CHECK.txt a .csv.
+Kreslení používá vlastní snímek svíček a vstupů; nedrží ukazatel do trhu.
+Závěrečný release smoke prošel také v obou vydávaných sestaveních:
+x64 s MT5/LSTM a i386 s CPU populací. Protokoly GUI-floating-*.txt.
+
+OMEZENÍ
+UI zobrazuje zpětné přepočty současným modelem; neuchovává archiv všech
+dříve vydaných živých předpovědí. Ukázkový CSV z integračního testu je
+samostatný ověřovací záznam. Model odhaduje jeden cílový close/výnos.
+GPU checkpoint neobsahuje stav Adam. Učení/predikce vyžaduje zde
+uvedené runtime knihovny; CPU sestavení funguje bez CUDA.
+
+
+VÍCEVRSTVÁ TOPOLOGIE
+Numerické gradienty pro sedm sestav Dense, RNN, GRU, LSTM a smíšené
+sítě, včetně sigmoid/tanh/ReLU/leaky/linear: největší chyba pod 1e-6.
+CPU učení, kopie, váhy/momentum a topologie v souboru; neplatná vrstva odmítnuta.
+CPU a CUDA populace s mutací architektury i se zamčenou architekturou.
+GPU graph V4: Dense/RNN/GRU/LSTM s další Dense vrstvou; minibatch učení,
+nezávislé klony a round-trip souboru. Počet parametrů ověřen proti grafu.
+Graf: žádné krácení jednotek, plná rekurentní matice, diagonální paměť LSTM,
+počty vstupů a biasů, 31 + 17 jednotek a 32 vrstev po 32 buňkách.
+GUI CPU: RNN(4) > LSTM(3) > Dense(2), graf i model 147 parametrů.
+GUI CUDA + živý MT5 + plovoucí okno: genetika změnila LSTM(3) na LSTM(4),
+šampión má 3 vrstvy, 10 jednotek a 197 parametrů, stejně jako graf.
+Viz GUI-topology-cpu.txt a GUI-topology-gpu-live.txt.
+
+Ruční kontrola GUI: převzetí šampióna do editoru, přidání vrstvy, změna
+šířky na 16, zachování samostatného grafu šampióna, zoom, filtr spojů
+a výběr jednotlivého uzlu. Nastavení vrstev přežilo restart aplikace.
+Win32 debug: 138 kontrol a GUI smoke úspěšně, viz GUI-topology-win32.txt.
+
+
+SOUBĚH A ZAMČENÉ NASTAVENÍ
+workbench.ini se čte do paměti s krátkým opakováním při zámku.
+Zápis připraví celý soubor pod jedinečným dočasným názvem, flushne data
+na disk a nahradí původní soubor atomickým MoveFileEx ve stejné složce.
+Žádný WriteInteger/WriteString již průběžně nepřepisuje soubor na disku.
+Pokud start narazí na trvalý zámek, použije výchozí hodnoty, zapíše do
+Deníku vysvětlení a při ukončení původní nastavení nepřepíše.
+12 regresních kontrol: bufferování zápisu, kompletní round-trip, exkluzivní
+zámek čtení i zápisu, zachování předchozích hodnot, opakování po odemčení,
+zachování cizích klíčů a úklid dočasné transakce.
+GUI spuštěno při exkluzivně zamčeném INI: dokončilo výcvik, graf, detail,
+test i export; hash původního INI se nezměnil. GUI-preferences-locked.txt.
