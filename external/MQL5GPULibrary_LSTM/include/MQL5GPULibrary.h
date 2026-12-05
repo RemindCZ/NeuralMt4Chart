@@ -56,6 +56,15 @@ DN_API int DN_CALL DN_GetProgressAll(int h, int* out_epoch, int* out_total_epoch
 DN_API int DN_CALL DN_GetLayerCount(int h);
 DN_API double DN_CALL DN_GetLayerWeightNorm(int h, int l);
 DN_API double DN_CALL DN_GetGradNorm(int h);
+/* Optional binary-weights extension 1. Order matches V3/V4 checkpoints.
+ * SetParameters requires the exact complete count, validates before committing,
+ * and resets optimizer/snapshot state (same contract as LoadState).
+ * All operations require an idle model and use the per-model exclusive lock. */
+DN_API int DN_CALL DN_GetWeightsVersion(void);
+DN_API int DN_CALL DN_ParameterCount(int h);
+DN_API int DN_CALL DN_GetParameters(int h, double* out, int offset, int count);
+DN_API int DN_CALL DN_SetParameters(int h, const double* values, int count);
+
 DN_API int DN_CALL DN_SaveState(int h);
 DN_API int DN_CALL DN_GetState(int h, char* buf, int max_len);
 DN_API int DN_CALL DN_LoadState(int h, const char* buf);

@@ -4,7 +4,7 @@ unit rf_network;
 
 interface
 
-uses Classes, SysUtils, Math, IniFiles, rf_types, rf_data, rf_lstm, rf_stack, rf_io;
+uses Classes, SysUtils, Math, IniFiles, rf_types, rf_data, rf_lstm, rf_stack, rf_io, rf_checkpoint;
 
 type
   TNeuralNet = class
@@ -12,14 +12,18 @@ type
     FGpu: TLSTMModel;
     FStack: TStackNetwork;
     FGateSize, FOut, FInput: Integer;
-    FState, FZ, FR, FN: TVector;
+    FState, FZ, FR, FN, FWeights: TVector;
+    function GetWeights: TVector;
     function Forward(const X: TVector): Double;
   public
     Genome: TGenome;
-    Weights, Velocity: TVector;
+    Velocity: TVector;
     PriceScale, VolumeScale: Double;
     Horizon: Integer;
     TrainingSource: string;
+    property Weights: TVector read GetWeights;
+    function ParameterCount: Integer;
+    function PreviewWeights(Limit: Integer = 512): TVector;
     constructor Create(const G: TGenome);
     destructor Destroy; override;
     function Predict(const X: TVector): Double;
@@ -57,16 +61,16 @@ begin
   if G.Kind = nkStack then begin
     ValidateTopology(G); Genome.HiddenSize := G.Layers[0].Neurons;
     if G.UseGPU then begin
-      FGpu := TLSTMModel.CreateTopology(G); Weights := FGpu.Parameters;
+      FGpu := TLSTMModel.CreateTopology(G);
     end else begin
-      FStack := TStackNetwork.Create(G); FStack.InitializeWeights(G.Seed, Weights);
-      SetLength(Velocity, Length(Weights));
+      FStack := TStackNetwork.Create(G); FStack.InitializeWeights(G.Seed, FWeights);
+      SetLength(Velocity, Length(FWeights));
     end;
     Exit;
   end;
   if G.Kind = nkLSTM then begin
     FGpu := TLSTMModel.Create(G.WindowSize, G.HiddenSize, G.Seed);
-    Weights := FGpu.Parameters; Exit;
+    Exit;
   end;
   H := G.HiddenSize;
   if G.Kind = nkBPN then begin
@@ -77,27 +81,44 @@ begin
     FGateSize := H * FInput + H * H + H;
     if G.Kind = nkGRU then FOut := 3 * FGateSize else FOut := FGateSize;
   end;
-  SetLength(Weights, FOut + H + 1); SetLength(Velocity, Length(Weights));
+  SetLength(FWeights, FOut + H + 1); SetLength(Velocity, Length(FWeights));
   SetLength(FState, (G.WindowSize + 1) * H);
   SetLength(FZ, Length(FState)); SetLength(FR, Length(FState)); SetLength(FN, Length(FState));
   Rng := TRandomStream.Create(G.Seed);
   try
     S := Sqrt(2 / (FInput + H));
-    for I := 0 to High(Weights) do Weights[I] := Rng.Gaussian * S;
+    for I := 0 to High(FWeights) do FWeights[I] := Rng.Gaussian * S;
     GateCount := 1; if G.Kind = nkGRU then GateCount := 3;
     for J := 0 to GateCount - 1 do begin
       Base := J * FGateSize;
       for I := 0 to H - 1 do begin
-        if G.Kind = nkBPN then Weights[Base + H * FInput + I] := 0
-        else Weights[Base + H * FInput + H * H + I] := 0;
+        if G.Kind = nkBPN then FWeights[Base + H * FInput + I] := 0
+        else FWeights[Base + H * FInput + H * H + I] := 0;
       end;
     end;
-    Weights[FOut + H] := 0;
+    FWeights[FOut + H] := 0;
   finally Rng.Free; end;
 end;
 
 destructor TNeuralNet.Destroy;
 begin FStack.Free; FGpu.Free; inherited Destroy; end;
+
+function TNeuralNet.GetWeights: TVector;
+begin
+  if Assigned(FGpu) and (Length(FWeights) = 0) then FWeights := FGpu.Parameters;
+  Result := FWeights;
+end;
+
+function TNeuralNet.ParameterCount: Integer;
+begin
+  if Assigned(FGpu) then Result := FGpu.ParameterCount else Result := Length(FWeights);
+end;
+
+function TNeuralNet.PreviewWeights(Limit: Integer): TVector;
+begin
+  if Limit < 1 then begin Result := nil; Exit; end;
+  if Assigned(FGpu) then Result := FGpu.Parameters(Limit) else Result := Copy(FWeights,0,Limit);
+end;
 
 function TNeuralNet.IsGPU: Boolean;
 begin Result := Assigned(FGpu); end;
@@ -107,12 +128,12 @@ var H, T, I, J, O, Prev, Cur, WX, U, B: Integer; A: Double;
   function Gate(Base, Neuron, TimeIndex: Integer; Candidate: Boolean): Double;
   var K: Integer;
   begin
-    Result := Weights[Base + H * FInput + H * H + Neuron];
+    Result := FWeights[Base + H * FInput + H * H + Neuron];
     for K := 0 to FInput - 1 do
-      Result := Result + Weights[Base + Neuron * FInput + K] * X[TimeIndex * FInput + K];
+      Result := Result + FWeights[Base + Neuron * FInput + K] * X[TimeIndex * FInput + K];
     for K := 0 to H - 1 do begin
       if Candidate then A := FR[Cur + K] * FState[Prev + K] else A := FState[Prev + K];
-      Result := Result + Weights[Base + H * FInput + Neuron * H + K] * A;
+      Result := Result + FWeights[Base + H * FInput + Neuron * H + K] * A;
     end;
   end;
 begin
@@ -121,8 +142,8 @@ begin
   FillChar(FState[0], Length(FState) * SizeOf(Double), 0);
   if Genome.Kind = nkBPN then begin
     for I := 0 to H - 1 do begin
-      A := Weights[H * FInput + I];
-      for J := 0 to FInput - 1 do A := A + Weights[I * FInput + J] * X[J];
+      A := FWeights[H * FInput + I];
+      for J := 0 to FInput - 1 do A := A + FWeights[I * FInput + J] * X[J];
       FState[H + I] := Tanh(A);
     end;
     O := H;
@@ -132,9 +153,9 @@ begin
       Prev := T * H; Cur := (T + 1) * H;
       if Genome.Kind = nkRNN then begin
         for I := 0 to H - 1 do begin
-          A := Weights[B + I];
-          for J := 0 to FInput - 1 do A := A + Weights[I * FInput + J] * X[T * FInput + J];
-          for J := 0 to H - 1 do A := A + Weights[U + I * H + J] * FState[Prev + J];
+          A := FWeights[B + I];
+          for J := 0 to FInput - 1 do A := A + FWeights[I * FInput + J] * X[T * FInput + J];
+          for J := 0 to H - 1 do A := A + FWeights[U + I * H + J] * FState[Prev + J];
           FState[Cur + I] := Tanh(A);
         end;
       end else begin
@@ -150,15 +171,15 @@ begin
     end;
     O := Genome.WindowSize * H;
   end;
-  Result := Weights[FOut + H];
-  for I := 0 to H - 1 do Result := Result + Weights[FOut + I] * FState[O + I];
+  Result := FWeights[FOut + H];
+  for I := 0 to H - 1 do Result := Result + FWeights[FOut + I] * FState[O + I];
   if not Finite(Result) then raise Exception.Create('Network produced a non-finite value');
 end;
 
 function TNeuralNet.Predict(const X: TVector): Double;
 begin
   if Assigned(FGpu) then Result := FGpu.Predict(X)
-  else if Assigned(FStack) then Result := FStack.Predict(Weights, X)
+  else if Assigned(FStack) then Result := FStack.Predict(FWeights, X)
   else Result := Forward(X);
 end;
 
@@ -175,22 +196,22 @@ var H, I, J, T, Cur, Prev, O, U, B: Integer;
       for K := 0 to H - 1 do begin
         R := FState[Prev + K]; if Candidate then R := R * FR[Cur + K];
         Grad[Base + H * FInput + N * H + K] := Grad[Base + H * FInput + N * H + K] + Delta[N] * R;
-        if not Candidate then DP[K] := DP[K] + Weights[Base + H * FInput + N * H + K] * Delta[N];
+        if not Candidate then DP[K] := DP[K] + FWeights[Base + H * FInput + N * H + K] * Delta[N];
       end;
     end;
   end;
 begin
   if Assigned(FGpu) then raise Exception.Create('CUDA gradients are evaluated by MQL5GPULibrary_LSTM');
-  if Assigned(FStack) then Exit(FStack.Gradient(Weights, X, Target, Grad));
+  if Assigned(FStack) then Exit(FStack.Gradient(FWeights, X, Target, Grad));
   Err := Forward(X) - Target; Result := 0.5 * Sqr(Err);
-  SetLength(Grad, Length(Weights)); FillChar(Grad[0], Length(Grad) * SizeOf(Double), 0);
+  SetLength(Grad, Length(FWeights)); FillChar(Grad[0], Length(Grad) * SizeOf(Double), 0);
   H := Genome.HiddenSize;
   if Genome.Kind = nkBPN then O := H else O := Genome.WindowSize * H;
   SetLength(DH, H); SetLength(DP, H); SetLength(DZ, H);
   SetLength(DR, H); SetLength(DN, H); SetLength(Tmp, H);
   Grad[FOut + H] := Err;
   for I := 0 to H - 1 do begin
-    Grad[FOut + I] := Err * FState[O + I]; DH[I] := Err * Weights[FOut + I];
+    Grad[FOut + I] := Err * FState[O + I]; DH[I] := Err * FWeights[FOut + I];
   end;
   if Genome.Kind = nkBPN then begin
     for I := 0 to H - 1 do begin
@@ -211,7 +232,7 @@ begin
           for J := 0 to FInput - 1 do Grad[I * FInput + J] := Grad[I * FInput + J] + D * X[T * FInput + J];
           for J := 0 to H - 1 do begin
             Grad[U + I * H + J] := Grad[U + I * H + J] + D * FState[Prev + J];
-            DP[J] := DP[J] + Weights[U + I * H + J] * D;
+            DP[J] := DP[J] + FWeights[U + I * H + J] * D;
           end;
         end;
       end else begin
@@ -221,7 +242,7 @@ begin
           DP[I] := DH[I] * FZ[Cur + I]; Tmp[I] := 0;
         end;
         for I := 0 to H - 1 do for J := 0 to H - 1 do
-          Tmp[J] := Tmp[J] + Weights[2 * FGateSize + U + I * H + J] * DN[I];
+          Tmp[J] := Tmp[J] + FWeights[2 * FGateSize + U + I * H + J] * DN[I];
         for J := 0 to H - 1 do begin
           DR[J] := Tmp[J] * FState[Prev + J] * FR[Cur + J] * (1 - FR[Cur + J]);
           DP[J] := DP[J] + Tmp[J] * FR[Cur + J];
@@ -249,28 +270,29 @@ begin
   Factor := 1; if Norm > 25 then Factor := 5 / Sqrt(Norm);
   for I := 0 to High(G) do begin
     Velocity[I] := Genome.Momentum * Velocity[I] + Factor * G[I];
-    Weights[I] := Weights[I] - Genome.Rate * Velocity[I];
+    FWeights[I] := FWeights[I] - Genome.Rate * Velocity[I];
   end;
 end;
 
 function TNeuralNet.TrainBatch(const X, Y: TVector; Count: Integer): Double;
 begin
   if not Assigned(FGpu) then raise Exception.Create('Batched GPU training needs an LSTM model');
-  Result := FGpu.TrainBatch(X, Y, Count, Genome.Rate);
+  Result := FGpu.TrainBatch(X, Y, Count, Genome.Rate); FWeights := nil;
 end;
 
 function TNeuralNet.Clone: TNeuralNet;
 begin
   Result := TNeuralNet.Create(Genome);
+  try
   if Assigned(FGpu) then begin
-    Result.FGpu.SetState(FGpu.StateText);
-    Result.Weights := Result.FGpu.Parameters;
+    Result.FGpu.SetParameters(FGpu.Parameters);
   end else begin
-  Result.Weights := Copy(Weights, 0, Length(Weights));
+  Result.FWeights := Copy(FWeights, 0, Length(FWeights));
   Result.Velocity := Copy(Velocity, 0, Length(Velocity));
   end;
   Result.PriceScale := PriceScale; Result.VolumeScale := VolumeScale;
   Result.Horizon := Horizon; Result.TrainingSource := TrainingSource;
+  except Result.Free; raise; end;
 end;
 
 function TNeuralNet.Descendant(const G: TGenome): TNeuralNet;
@@ -290,28 +312,26 @@ var I: Integer; Compatible: Boolean; Mate: TLSTMModel;
 begin
   if Assigned(FGpu) then begin
     Mate := nil; if Assigned(Other) then Mate := Other.FGpu;
-    FGpu.Evolve(Rng, Amount, Mate, False); Weights := FGpu.Parameters;
+    FGpu.Evolve(Rng, Amount, Mate, False); FWeights := nil;
     Genome.Rate := Clamp(Genome.Rate * Exp(Rng.Gaussian * Amount), 0.00005, 0.02); Exit;
   end;
   Compatible := Assigned(Other) and SameTopology(Genome, Other.Genome);
-  for I := 0 to High(Weights) do begin
-    if Compatible and (Rng.Uniform < 0.5) then Weights[I] := Other.Weights[I];
-    if Rng.Uniform < Amount then Weights[I] := Weights[I] + Rng.Gaussian * 0.08;
+  for I := 0 to High(FWeights) do begin
+    if Compatible and (Rng.Uniform < 0.5) then FWeights[I] := Other.FWeights[I];
+    if Rng.Uniform < Amount then FWeights[I] := FWeights[I] + Rng.Gaussian * 0.08;
     Velocity[I] := 0;
   end;
   Genome.Rate := Clamp(Genome.Rate * Exp(Rng.Gaussian * Amount), 0.00005, 0.02);
 end;
 
 procedure TNeuralNet.Save(const FileName: string);
-var F: TMemIniFile; I: Integer; S, TempName: string; Output: TFileStream;
+var F: TIniFile; I: Integer; S: string; Header: TMemoryStream; Values: TVector;
 begin
-  TempName := TransactionName(FileName); Output := nil;
+  Header := TMemoryStream.Create; F := nil;
   try
-  F := TMemIniFile.Create(TempName);
+  F := TIniFile.Create(Header); F.CacheUpdates := True;
   try
-    F.Clear;
-    if Genome.Kind = nkStack then F.WriteString('Network', 'Format', 'REMIND-NN-2')
-    else F.WriteString('Network', 'Format', 'REMIND-NN-1');
+    F.WriteString('Network', 'Format', 'REMIND-NN-3');
     F.WriteInteger('Network', 'FeatureVersion', FeatureVersion);
     F.WriteInteger('Network', 'Kind', Ord(Genome.Kind));
     F.WriteInteger('Network', 'Window', Genome.WindowSize);
@@ -326,7 +346,7 @@ begin
     F.WriteString('Network', 'PriceScale', RealText(PriceScale));
     F.WriteString('Network', 'VolumeScale', RealText(VolumeScale));
     F.WriteString('Network', 'Source', TrainingSource);
-    F.WriteInteger('Network', 'Parameters', Length(Weights));
+    F.WriteInteger('Network', 'Parameters', ParameterCount);
     if Genome.Kind = nkStack then begin
       F.WriteInteger('Topology', 'Layers', Genome.LayerCount);
       F.WriteBool('Topology', 'GPU', Genome.UseGPU);
@@ -337,31 +357,30 @@ begin
         F.WriteInteger(S, 'Activation', Ord(Genome.Layers[I].Activation));
       end;
     end;
-    if Assigned(FGpu) then begin
-      S := StringReplace(FGpu.StateText, #13, ' ', [rfReplaceAll]);
-      F.WriteString('CUDA', 'State', StringReplace(S, #10, ' ', [rfReplaceAll]));
-    end else for I := 0 to High(Weights) do begin
-      F.WriteString('Weights', IntToStr(I), RealText(Weights[I]));
-      F.WriteString('Momentum', IntToStr(I), RealText(Velocity[I]));
-    end;
+    if Assigned(FGpu) then F.WriteString('Network','WeightLayout','CUDA-V3-V4')
+    else F.WriteString('Network','WeightLayout','CPU-1');
     F.UpdateFile;
   finally F.Free; end;
-  Output := TFileStream.Create(TempName, fmOpenReadWrite or fmShareExclusive);
-  CommitFile(Output, TempName, FileName);
-  finally Output.Free; if FileExists(TempName) then DeleteFile(TempName); end;
+  if Assigned(FGpu) then Values := FGpu.Parameters else Values := FWeights;
+  WriteCheckpoint(FileName, Header, Values, Velocity);
+  finally Header.Free; end;
 end;
 
 class function TNeuralNet.Load(const FileName: string): TNeuralNet;
-var F: TMemIniFile; G: TGenome; I, K, LayerType, Act: Integer; S, ModelFormat: string;
+var F: TCustomIniFile; G: TGenome; I, K, LayerType, Act: Integer; S, ModelFormat: string;
+  Header: TMemoryStream; Binary: Boolean; LoadedWeights, LoadedMomentum: TVector;
 begin
   Result := nil;
   if not FileExists(FileName) then raise Exception.Create('Model file does not exist');
-  F := TMemIniFile.Create(FileName);
+  Header := TMemoryStream.Create; F := nil;
   try
+    Binary := ReadCheckpoint(FileName, Header, LoadedWeights, LoadedMomentum);
+    if Binary then F := TIniFile.Create(Header) else F := TMemIniFile.Create(FileName);
     ModelFormat := F.ReadString('Network', 'Format', '');
-    if ((ModelFormat <> 'REMIND-NN-1') and (ModelFormat <> 'REMIND-NN-2')) or
+    if ((ModelFormat <> 'REMIND-NN-1') and (ModelFormat <> 'REMIND-NN-2') and (ModelFormat <> 'REMIND-NN-3')) or
       (F.ReadInteger('Network', 'FeatureVersion', 0) <> FeatureVersion) then
       raise Exception.Create('Unsupported model format');
+    if Binary <> (ModelFormat = 'REMIND-NN-3') then raise Exception.Create('Checkpoint header/container mismatch');
     K := F.ReadInteger('Network', 'Kind', -1);
     if (K < 0) or (K > Ord(High(TNetKind))) then raise Exception.Create('Invalid model family');
     FillChar(G, SizeOf(G), 0);
@@ -373,7 +392,7 @@ begin
     G.Rate := ReadReal(F.ReadString('Network', 'Rate', '0.003'));
     G.Momentum := ReadReal(F.ReadString('Network', 'Momentum', '0.9'));
     if G.Kind = nkStack then begin
-      if ModelFormat <> 'REMIND-NN-2' then raise Exception.Create('Topology requires model format 2');
+      if ModelFormat = 'REMIND-NN-1' then raise Exception.Create('Topology requires model format 2 or 3');
       G.LayerCount := F.ReadInteger('Topology', 'Layers', 0);
       G.UseGPU := F.ReadBool('Topology', 'GPU', False);
       if (G.LayerCount < 1) or (G.LayerCount > MaxHiddenLayers) then raise Exception.Create('Invalid layer count');
@@ -395,17 +414,28 @@ begin
       if (Result.Horizon < 1) or (Result.Horizon > 48) or
         (Result.PriceScale <= 0) or (Result.VolumeScale <= 0) then raise Exception.Create('Invalid model scaling / horizon');
       Result.TrainingSource := F.ReadString('Network', 'Source', '');
-      if F.ReadInteger('Network', 'Parameters', -1) <> Length(Result.Weights) then
+      if F.ReadInteger('Network', 'Parameters', -1) <> Result.ParameterCount then
         raise Exception.Create('Model parameter count mismatch');
-      if Assigned(Result.FGpu) then begin
+      if Binary then begin
+        if Length(LoadedWeights) <> Result.ParameterCount then raise Exception.Create('Binary parameter count mismatch');
+        if Assigned(Result.FGpu) then begin
+          if (Length(LoadedMomentum) <> 0) or (F.ReadString('Network','WeightLayout','') <> 'CUDA-V3-V4') then
+            raise Exception.Create('GPU checkpoint layout mismatch');
+          Result.FGpu.SetParameters(LoadedWeights); Result.FWeights := nil;
+        end else begin
+          if (Length(LoadedMomentum) <> Length(LoadedWeights)) or (F.ReadString('Network','WeightLayout','') <> 'CPU-1') then
+            raise Exception.Create('CPU checkpoint layout mismatch');
+          Result.FWeights := LoadedWeights; Result.Velocity := LoadedMomentum;
+        end;
+      end else if Assigned(Result.FGpu) then begin
         Result.FGpu.SetState(F.ReadString('CUDA', 'State', ''));
-        Result.Weights := Result.FGpu.Parameters;
-      end else for I := 0 to High(Result.Weights) do begin
-        Result.Weights[I] := ReadReal(F.ReadString('Weights', IntToStr(I), ''));
+        Result.FWeights := nil;
+      end else for I := 0 to High(Result.FWeights) do begin
+        Result.FWeights[I] := ReadReal(F.ReadString('Weights', IntToStr(I), ''));
         Result.Velocity[I] := ReadReal(F.ReadString('Momentum', IntToStr(I), '0'));
       end;
     except Result.Free; Result := nil; raise; end;
-  finally F.Free; end;
+  finally F.Free; Header.Free; end;
 end;
 
 function Evaluate(Net: TNeuralNet; Data: TMarketData; Split: TDataSplit; Limit: Integer;

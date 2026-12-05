@@ -25,7 +25,9 @@ type
     function StateText: string;
     procedure SetState(const State: string);
     procedure Evolve(Rng: TRandomStream; Amount: Double; Other: TLSTMModel; ResetAll: Boolean);
-    function Parameters: TVector;
+    function ParameterCount: Integer;
+    function Parameters(Limit: Integer = 0): TVector;
+    procedure SetParameters(const Values: TVector);
   end;
 
 procedure EnsureLSTM;
@@ -33,9 +35,11 @@ function LSTMVersion: Integer;
 
 implementation
 
-function SetDllDirectoryA(PathName: PChar): LongBool; stdcall; external 'kernel32.dll';
-
 type
+  TAddDirectory = function(Path: PWideChar): Pointer; stdcall;
+  TRemoveDirectory = function(Cookie: Pointer): LongBool; stdcall;
+  TGetParameters = function(H: LongInt; Buffer: PDouble; Offset, Count: LongInt): LongInt; stdcall;
+  TSetParameters = function(H: LongInt; Buffer: PDouble; Count: LongInt): LongInt; stdcall;
   TInt0 = function: LongInt; stdcall;
   TInt1 = function(H: LongInt): LongInt; stdcall;
   TVoid1 = procedure(H: LongInt); stdcall;
@@ -60,6 +64,9 @@ var Lib: TLibHandle = NilHandle;
   DNTrain: TTrain; DNResult: TResult; DNSave: TInt1; DNGetState: TGetState;
   DNSetState: TSetState; DNError: TError;
   DNBeginGraph, DNGraphOutput: TInt3; DNGraphNode: TGraphNode;
+  DNWeightsVersion: TInt0; DNParameterCount: TInt1;
+  DNGetParameters: TGetParameters; DNSetParameters: TSetParameters;
+  LoaderLock: TRTLCriticalSection;
 
 function ErrorText: string;
 var Buf: array[0..1023] of WideChar;
@@ -70,7 +77,10 @@ begin
 end;
 
 procedure EnsureLSTM;
-var FileName, CudaPath: string;
+const SearchDllLoadDir = $100; SearchDefaultDirs = $1000;
+var FileName, CudaPath: string; WideFile, WideCuda: UnicodeString;
+  AddDirectory: TAddDirectory; RemoveDirectory: TRemoveDirectory; Cookie: Pointer;
+  Kernel: HMODULE; LoadError: LongWord;
   procedure Bind(var Fn; const Name: string);
   var P: Pointer;
   begin
@@ -79,18 +89,34 @@ var FileName, CudaPath: string;
     Pointer(Fn) := P;
   end;
 begin
+  EnterCriticalSection(LoaderLock);
+  try
   if Lib <> NilHandle then Exit;
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   if SizeOf(Pointer) <> 8 then raise Exception.Create('RemindCZ CUDA LSTM requires the 64-bit build of NN-Remind.');
   FileName := ExtractFilePath(ParamStr(0)) + 'MQL5GPULibrary_LSTM.dll';
   if not FileExists(FileName) then raise Exception.Create('Missing MQL5GPULibrary_LSTM.dll next to the executable. Run build-lstm.ps1.');
-  CudaPath := SysUtils.GetEnvironmentVariable('CUDA_PATH');
-  if CudaPath = '' then CudaPath := 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0';
-  if FileExists(CudaPath + '\bin\x64\cudart64_13.dll') then CudaPath := CudaPath + '\bin\x64'
-  else CudaPath := CudaPath + '\bin';
-  SetDllDirectoryA(PChar(CudaPath));
-  Lib := Dynlibs.LoadLibrary(FileName);
-  if Lib = NilHandle then raise Exception.Create('Cannot load LSTM DLL. Check NVIDIA driver, CUDA runtime and Visual C++ x64 runtime. Windows error: ' + IntToStr(GetLastError));
+  WideFile := UTF8Decode(ExpandFileName(FileName));
+  { Nejdrive sousedni runtime. Instalace celeho Toolkitu neni povinna vybava ZIPu. }
+  Lib := LoadLibraryExW(PWideChar(WideFile), 0, SearchDllLoadDir or SearchDefaultDirs);
+  LoadError := GetLastError;
+  if Lib = NilHandle then begin
+    CudaPath := SysUtils.GetEnvironmentVariable('CUDA_PATH');
+    if CudaPath = '' then CudaPath := 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0';
+    if FileExists(CudaPath + '\bin\x64\cudart64_13.dll') then CudaPath := CudaPath + '\bin\x64'
+    else CudaPath := CudaPath + '\bin';
+    Kernel := GetModuleHandle('kernel32.dll');
+    Pointer(AddDirectory) := Windows.GetProcAddress(Kernel, 'AddDllDirectory');
+    Pointer(RemoveDirectory) := Windows.GetProcAddress(Kernel, 'RemoveDllDirectory');
+    if Assigned(AddDirectory) and Assigned(RemoveDirectory) and DirectoryExists(CudaPath) then begin
+      WideCuda := UTF8Decode(CudaPath); Cookie := AddDirectory(PWideChar(WideCuda));
+      if Cookie <> nil then try
+        Lib := LoadLibraryExW(PWideChar(WideFile), 0, SearchDllLoadDir or SearchDefaultDirs);
+        LoadError := GetLastError;
+      finally RemoveDirectory(Cookie); end;
+    end;
+  end;
+  if Lib = NilHandle then raise Exception.Create('Cannot load LSTM DLL. Check NVIDIA driver, CUDA runtime and Visual C++ x64 runtime. Windows error: ' + IntToStr(LoadError));
   try
     Bind(DNVersion, 'DN_GetVersion'); Bind(DNCreate, 'DN_Create'); Bind(DNFree, 'DN_Free');
     Bind(DNSequence, 'DN_SetSequenceLength'); Bind(DNMiniBatch, 'DN_SetMiniBatchSize');
@@ -100,10 +126,18 @@ begin
     Bind(DNGetState, 'DN_GetState'); Bind(DNSetState, 'DN_LoadState'); Bind(DNError, 'DN_GetError');
     Bind(DNBeginGraph, 'DN_BeginGraph'); Bind(DNGraphNode, 'DN_AddGraphNode');
     Bind(DNGraphOutput, 'DN_SetGraphOutput');
+    Pointer(DNWeightsVersion) := GetProcedureAddress(Lib, 'DN_GetWeightsVersion');
+    DNParameterCount := nil; DNGetParameters := nil; DNSetParameters := nil;
+    if Assigned(DNWeightsVersion) then begin
+      if DNWeightsVersion() <> 1 then raise Exception.Create('Unsupported binary GPU weights extension');
+      Bind(DNParameterCount, 'DN_ParameterCount'); Bind(DNGetParameters, 'DN_GetParameters');
+      Bind(DNSetParameters, 'DN_SetParameters');
+    end;
     if DNVersion() < 20300 then raise Exception.Create('CUDA LSTM 2.3.0 or newer is required.');
   except
     UnloadLibrary(Lib); Lib := NilHandle; raise;
   end;
+  finally LeaveCriticalSection(LoaderLock); end;
 end;
 
 function LSTMVersion: Integer;
@@ -115,7 +149,7 @@ begin
 end;
 
 constructor TLSTMModel.Create(WindowSize, HiddenSize: Integer; Seed: LongWord);
-var Rng: TRandomStream; X: TVector;
+var Rng: TRandomStream;
 begin
   inherited Create; EnsureLSTM;
   FillChar(FShape, SizeOf(FShape), 0);
@@ -127,7 +161,6 @@ begin
   Check(DNMiniBatch(FHandle, 32), 'minibatch');
   Check(DNLayer(FHandle, FeatureCount, HiddenSize, 0, 0, 0), 'layer');
   Check(DNOutput(FHandle, 1), 'output'); Check(DNClip(FHandle, 5), 'gradient clip');
-  SetLength(X, WindowSize * FeatureCount); Predict(X);
   Rng := TRandomStream.Create(Seed);
   try Evolve(Rng, 1, nil, True); finally Rng.Free; end;
 end;
@@ -147,7 +180,7 @@ end;
 
 constructor TLSTMModel.CreateTopology(const G: TGenome);
 var I, Kind, Activation, Width, Steps, Node: Integer; Parent: LongInt;
-  Rng: TRandomStream; X: TVector;
+  Rng: TRandomStream;
 begin
   inherited Create; ValidateTopology(G); EnsureLSTM;
   FGraph := True; FShape := EffectiveGenome(G); FWindow := G.WindowSize;
@@ -166,7 +199,6 @@ begin
   end;
   Check(DNGraphOutput(FHandle, G.LayerCount - 1, 1), 'graph output');
   Check(DNClip(FHandle, 5), 'gradient clip');
-  SetLength(X, FWindow * FeatureCount); Predict(X);
   Rng := TRandomStream.Create(G.Seed);
   try Evolve(Rng, 1, nil, True); finally Rng.Free; end;
 end;
@@ -272,41 +304,97 @@ begin
   if P <> Tokens.Count then raise Exception.Create('Unexpected trailing CUDA checkpoint data');
 end;
 
-procedure TLSTMModel.Evolve(Rng: TRandomStream; Amount: Double; Other: TLSTMModel; ResetAll: Boolean);
-var Tokens, Mate: TStringList; Indices: TParameterIndices; Scales: TVector; I, K: Integer;
-  V: Double; S: string; Compatible: Boolean;
+function TLSTMModel.ParameterCount: Integer;
+var L, Width, H, Gates, Recurrent: Integer;
 begin
-  Tokens := TStringList.Create; Mate := TStringList.Create;
-  try
-    ParseState(StateText, Tokens, Indices, Scales);
-    Compatible := Assigned(Other) and SameTopology(FShape, Other.FShape);
-    if Compatible then ExtractStrings([' ', #9, #10, #13], [], PChar(Other.StateText), Mate);
-    Compatible := Compatible and (Mate.Count = Tokens.Count);
-    for I := 0 to High(Indices) do begin
-      K := Indices[I];
-      if ResetAll then V := Rng.Gaussian * Scales[I]
-      else begin
-        V := ReadReal(Tokens[K]);
-        if Compatible and (Rng.Uniform < 0.5) then V := ReadReal(Mate[K]);
-        if Rng.Uniform < Amount then V := V + Rng.Gaussian * 0.06;
-      end;
-      Tokens[K] := RealText(V);
-    end;
-    Tokens.StrictDelimiter := True; Tokens.Delimiter := ' '; S := Tokens.DelimitedText;
-    SetState(S);
-  finally Tokens.Free; Mate.Free; end;
+  Width := FeatureCount;
+  if FGraph and FlattenedInput(FShape) then Width := Width * FWindow;
+  Result := 0;
+  for L := 0 to FShape.LayerCount - 1 do begin
+    H := FShape.Layers[L].Neurons; Gates := 1; Recurrent := H;
+    case FShape.Layers[L].Kind of lkDense: Recurrent := 0; lkGRU: Gates := 3; lkLSTM: Gates := 4; end;
+    Inc(Result, (Width + Recurrent + 1) * H * Gates);
+    if FShape.Layers[L].Kind = lkGRU then Inc(Result, H); { reset-after has two candidate biases }
+    Width := H;
+  end;
+  Inc(Result, Width + 1);
 end;
 
-function TLSTMModel.Parameters: TVector;
-var Tokens: TStringList; Indices: TParameterIndices; Scales: TVector; I: Integer;
+procedure TLSTMModel.Evolve(Rng: TRandomStream; Amount: Double; Other: TLSTMModel; ResetAll: Boolean);
+var Values, Mate: TVector; I, L, H, Width, Gates, Recurrent, N, Offset: Integer; Compatible: Boolean;
+  procedure Initialize(N: Integer; Scale: Double);
+  var J: Integer;
+  begin
+    for J := Offset to Offset + N - 1 do Values[J] := Rng.Gaussian * Scale;
+    Inc(Offset, N);
+  end;
 begin
+  Compatible := Assigned(Other) and SameTopology(FShape, Other.FShape);
+  if ResetAll then begin
+    SetLength(Values, ParameterCount); Offset := 0; Width := FeatureCount;
+    if FGraph and FlattenedInput(FShape) then Width := Width * FWindow;
+    for L := 0 to FShape.LayerCount - 1 do begin
+      H := FShape.Layers[L].Neurons; Gates := 1; Recurrent := H;
+      case FShape.Layers[L].Kind of lkDense: Recurrent := 0; lkGRU: Gates := 3; lkLSTM: Gates := 4; end;
+      N := (Width + Recurrent + 1) * H * Gates;
+      if FShape.Layers[L].Kind = lkGRU then Inc(N, H);
+      Initialize(N, Sqrt(1 / (Width + H))); Width := H;
+    end;
+    Initialize(Width + 1, Sqrt(1 / (FeatureCount + FHidden)));
+  end else begin
+    Values := Parameters;
+    if Compatible then Mate := Other.Parameters;
+    for I := 0 to High(Values) do begin
+      if Compatible and (Rng.Uniform < 0.5) then Values[I] := Mate[I];
+      if Rng.Uniform < Amount then Values[I] := Values[I] + Rng.Gaussian * 0.06;
+    end;
+  end;
+  SetParameters(Values);
+end;
+
+function TLSTMModel.Parameters(Limit: Integer): TVector;
+var Tokens: TStringList; Indices: TParameterIndices; Scales: TVector; I, N: Integer;
+begin
+  N := ParameterCount;
+  if Limit > 0 then N := Min(N, Limit);
+  SetLength(Result, N);
+  if Assigned(DNGetParameters) then begin
+    if DNParameterCount(FHandle) <> ParameterCount then raise Exception.Create('GPU binary shape mismatch');
+    Check(DNGetParameters(FHandle, @Result[0], 0, N), 'read binary parameters'); Exit;
+  end;
+  { Starsi DLL zustava citelna, rychla cesta nevyzaduje jeji textovy format. }
   Tokens := TStringList.Create;
   try
-    ParseState(StateText, Tokens, Indices, Scales); SetLength(Result, Length(Indices));
-    for I := 0 to High(Indices) do Result[I] := ReadReal(Tokens[Indices[I]]);
+    ParseState(StateText, Tokens, Indices, Scales);
+    if Length(Indices) <> ParameterCount then raise Exception.Create('GPU text shape mismatch');
+    for I := 0 to N - 1 do Result[I] := ReadReal(Tokens[Indices[I]]);
   finally Tokens.Free; end;
 end;
 
+procedure TLSTMModel.SetParameters(const Values: TVector);
+var Tokens: TStringList; Indices: TParameterIndices; Scales: TVector; I: Integer;
+begin
+  if Length(Values) <> ParameterCount then raise Exception.Create('GPU parameter count mismatch');
+  if Assigned(DNSetParameters) then begin
+    Check(DNSetParameters(FHandle, @Values[0], Length(Values)), 'write binary parameters'); Exit;
+  end;
+  Tokens := TStringList.Create;
+  try
+    ParseState(StateText, Tokens, Indices, Scales);
+    if Length(Indices) <> Length(Values) then raise Exception.Create('GPU text shape mismatch');
+    for I := 0 to High(Values) do begin
+      if not Finite(Values[I]) then raise Exception.Create('Non-finite GPU parameter');
+      Tokens[Indices[I]] := RealText(Values[I]);
+    end;
+    Tokens.StrictDelimiter := True; Tokens.Delimiter := ' ';
+    SetState(Tokens.DelimitedText);
+  finally Tokens.Free; end;
+end;
+
+initialization
+  InitCriticalSection(LoaderLock);
+
 finalization
   if Lib <> NilHandle then UnloadLibrary(Lib);
+  DoneCriticalSection(LoaderLock);
 end.

@@ -577,11 +577,11 @@ begin
     Inc(N); Inc(I, Step);
   end;
   FTopology.SetGenome(FModel.Genome, '04  /  TOPOLOGIE ŠAMPIÓNA #' + IntToStr(FModel.Genome.ID));
-  FTopologyEditor.SetChampion(FModel.Genome, Length(FModel.Weights));
-  FWeights.A := Copy(FModel.Weights, 0, Length(FModel.Weights));
+  FTopologyEditor.SetChampion(FModel.Genome, FModel.ParameterCount);
+  FWeights.A := FModel.PreviewWeights(512);
   FModelInfo.Lines.Text := Format('ŠAMPION #%d'#13#10'%s'#13#10#13#10'Generace: %d'#13#10'Rodič: %d'#13#10'Historie: %d svíček'#13#10'Neurony: %d'#13#10'Parametry: %d'#13#10'Horizont: %d'#13#10'Seed: %d',
     [FModel.Genome.ID, KindName(FModel.Genome.Kind), FModel.Genome.Generation, FModel.Genome.ParentID,
-      FModel.Genome.WindowSize, HiddenNeuronCount(FModel.Genome), Length(FModel.Weights), FModel.Horizon, Int64(FModel.Genome.Seed)]);
+      FModel.Genome.WindowSize, HiddenNeuronCount(FModel.Genome), FModel.ParameterCount, FModel.Horizon, Int64(FModel.Genome.Seed)]);
   FModelInfo.Lines.Add(''); FModelInfo.Lines.Add(TopologyText(FModel.Genome));
   FModelInfo.Lines.Add(''); FModelInfo.Lines.Add('Zdroj učení:'); FModelInfo.Lines.Add(FModel.TrainingSource);
   FData.Sample(High(FData.Bars), FModel.Genome.WindowSize, FModel.Horizon, FModel.PriceScale, FModel.VolumeScale, X, Y);
@@ -848,7 +848,7 @@ begin
         FLog.Lines.Add('SMOKE topology: ' + TopologyText(FModel.Genome));
         FLog.Lines.Add(Format('SMOKE topology layers=%d units=%d parameters=%d model_parameters=%d',
           [FTopologyEditor.View.Graph.Genome.LayerCount,FTopologyEditor.View.Graph.UnitCount,
-           FTopologyEditor.View.Graph.ParameterCount,Length(FModel.Weights)]));
+           FTopologyEditor.View.Graph.ParameterCount,FModel.ParameterCount]));
       end;
       FLog.Lines.SaveToFile(OutFile); FRows.SaveToFile(ExtractFilePath(ParamStr(0)) + 'smoke-holdout.csv');
       Application.Terminate;

@@ -3,7 +3,7 @@ program core_tests;
 {$mode objfpc}{$H+}
 
 uses {$ifdef unix}cthreads,{$endif} Classes, SysUtils, Math, DateUtils, IniFiles,
-  rf_types, rf_data, rf_network, rf_population, rf_analysis, rf_lstm, rf_stream, rf_topology, rf_preferences;
+  rf_types, rf_data, rf_network, rf_population, rf_analysis, rf_lstm, rf_stream, rf_topology, rf_preferences, rf_checkpoint;
 
 var Passed: Integer; TestDir: string;
 
@@ -303,7 +303,7 @@ end;
 procedure TestStackCPU;
 var G: TGenome; N, Loaded, Clone: TNeuralNet; X, Grad: TVector;
   CaseIndex, I: Integer; Old, L1, L2, Numeric, MaxError, Loss, Prediction: Double;
-  Bad: Boolean; F: TMemIniFile;
+  Bad: Boolean; F: TIniFile; Header: TMemoryStream; W, M: TVector;
 begin
   SetLength(X, 3 * FeatureCount);
   for I := 0 to High(X) do X[I] := Sin(I * 0.37 + 0.3) * 0.5;
@@ -332,8 +332,13 @@ begin
       finally Clone.Free; end;
     finally N.Free; end;
   end;
-  F := TMemIniFile.Create(TestDir + 'stack.rnn');
-  try F.WriteInteger('Layer1', 'Neurons', 4); F.UpdateFile; finally F.Free; end;
+  Header := TMemoryStream.Create;
+  try
+    ReadCheckpoint(TestDir + 'stack.rnn',Header,W,M);
+    F := TIniFile.Create(Header); F.CacheUpdates := True;
+    try F.WriteInteger('Layer1','Neurons',4); F.UpdateFile; finally F.Free; end;
+    WriteCheckpoint(TestDir + 'stack.rnn',Header,W,M);
+  finally Header.Free; end;
   Bad := False; Loaded := nil;
   try Loaded := TNeuralNet.Load(TestDir + 'stack.rnn'); except Bad := True; end;
   Loaded.Free; Check(Bad, 'mismatched topology checkpoint rejected');
@@ -542,6 +547,104 @@ begin
   finally D.Free; end;
 end;
 
+procedure TestBinaryCheckpoints;
+var G: TGenome; N, Loaded: TNeuralNet; X, W, M: TVector; I, J: Integer;
+  Header: TMemoryStream; Stream: TFileStream; ByteValue: Byte; Failed: Boolean;
+  Name: string; Started, Elapsed: QWord; Expected: Double;
+begin
+  SetLength(X, 3 * FeatureCount);
+  for I := 0 to High(X) do X[I] := Sin(I*0.37+0.3)*0.5;
+  for I := 0 to 1 do begin
+    if I=0 then Name := 'legacy-gru-v1.rnn' else Name := 'legacy-stack-v2.rnn';
+    N := TNeuralNet.Load('tests'+DirectorySeparator+'fixtures'+DirectorySeparator+Name);
+    try
+      Expected := N.Predict(X); N.Save(TestDir+'converted.rnn');
+      Loaded := TNeuralNet.Load(TestDir+'converted.rnn');
+      try
+        Check((Abs(Expected-Loaded.Predict(X))<1e-14) and (N.Velocity[0]=Loaded.Velocity[0]),
+          'legacy text model converts without changing prediction or momentum: '+Name);
+      finally Loaded.Free; end;
+    finally N.Free; end;
+  end;
+  G := StackGenome(0); G.WindowSize := 96; G.LayerCount := 4;
+  for I := 0 to G.LayerCount-1 do begin G.Layers[I].Kind := lkDense; G.Layers[I].Neurons := 512; G.Layers[I].Activation := acTanh; end;
+  N := TNeuralNet.Create(G); Header := TMemoryStream.Create;
+  try
+    Name := TestDir+'large-binary.rnn'; Started := GetTickCount64; N.Save(Name);
+    Loaded := TNeuralNet.Load(Name); Elapsed := GetTickCount64-Started;
+    try
+      Check(Loaded.ParameterCount>1000000,'million-parameter checkpoint exercised');
+      W := N.Weights; M := Loaded.Weights; Failed := False;
+      for J := 0 to High(W) do if W[J]<>M[J] then Failed := True;
+      Check(not Failed,'every large binary weight retained exactly');
+    finally Loaded.Free; end;
+    Stream := TFileStream.Create(Name,fmOpenRead);
+    try
+      Check(Stream.Size < Int64(N.ParameterCount)*16+65560,'binary size bounded by weights, momentum and small header');
+      WriteLn('Binary checkpoint: ',N.ParameterCount,' parameters, ',Stream.Size,' bytes, save + load ',Elapsed,' ms');
+    finally Stream.Free; end;
+    Stream := TFileStream.Create(Name,fmOpenReadWrite);
+    try Stream.Position := Stream.Size-1; Stream.ReadBuffer(ByteValue,1); ByteValue := ByteValue xor 1;
+      Stream.Position := Stream.Size-1; Stream.WriteBuffer(ByteValue,1);
+    finally Stream.Free; end;
+    Failed := False; Loaded := nil;
+    try Loaded := TNeuralNet.Load(Name); except on E: Exception do Failed := Pos('checksum',E.Message)>0; end;
+    Loaded.Free; Check(Failed,'corrupted weight payload rejected by checksum');
+    N.Save(Name); Stream := TFileStream.Create(Name,fmOpenReadWrite);
+    try Stream.Size := Stream.Size-8; finally Stream.Free; end;
+    Failed := False; Loaded := nil;
+    try Loaded := TNeuralNet.Load(Name); except Failed := True; end;
+    Loaded.Free; Check(Failed,'truncated binary checkpoint rejected before vector allocation');
+    N.Save(Name); ReadCheckpoint(Name,Header,W,M); W[0] := Infinity; Failed := False;
+    try WriteCheckpoint(Name,Header,W,M); except Failed := True; end;
+    Check(Failed,'non-finite checkpoint values refused');
+    Loaded := TNeuralNet.Load(Name);
+    try Check(Loaded.Weights[0]=N.Weights[0],'invalid save preserves previous complete checkpoint'); finally Loaded.Free; end;
+  finally N.Free; Header.Free; end;
+end;
+
+procedure TestBinaryGPU;
+var G: TGenome; A,B: TLSTMModel; N,Loaded: TNeuralNet; X,W,Preview: TVector;
+  I,J: Integer; P: Double; Failed: Boolean; Name: string; Started: QWord;
+begin
+  SetLength(X,3*FeatureCount);
+  for I := 0 to High(X) do X[I] := Sin(I*0.1);
+  for I := 0 to 3 do begin
+    G := StackGenome(I); G.UseGPU := True;
+    A := TLSTMModel.CreateTopology(G); B := TLSTMModel.CreateTopology(G);
+    try
+      W := A.Parameters; Preview := A.Parameters(7);
+      Check((Length(W)=A.ParameterCount) and (Length(Preview)=7),'GPU binary count and partial preview');
+      Failed := False;
+      for J := 0 to High(Preview) do if Preview[J]<>W[J] then Failed := True;
+      Check(not Failed,'GPU preview agrees with full parameter ordering');
+      B.SetParameters(W); P := A.Predict(X);
+      Check(Abs(B.Predict(X)-P)<1e-7,'GPU binary copy preserves prediction');
+      B.SetState(A.StateText);
+      Check(Abs(B.Predict(X)-P)<1e-7,'binary and legacy GPU state share parameter convention');
+      W[High(W)] := Infinity; Failed := False;
+      try B.SetParameters(W); except Failed := True; end;
+      Check(Failed and (Abs(B.Predict(X)-P)<1e-7),'invalid GPU upload leaves model weights unchanged');
+    finally A.Free; B.Free; end;
+  end;
+  for I := 0 to 1 do begin
+    if I=0 then Name := 'legacy-lstm-v1.rnn' else Name := 'legacy-gpu-stack-v2.rnn';
+    N := TNeuralNet.Load('tests'+DirectorySeparator+'fixtures'+DirectorySeparator+Name);
+    try
+      P := N.Predict(X); N.Save(TestDir+'gpu-converted.rnn'); Loaded := TNeuralNet.Load(TestDir+'gpu-converted.rnn');
+      try Check(Abs(Loaded.Predict(X)-P)<1e-7,'legacy GPU checkpoint converts without changing prediction'); finally Loaded.Free; end;
+    finally N.Free; end;
+  end;
+  G := StackGenome(3); G.Layers[0].Neurons := 256; G.UseGPU := True;
+  A := TLSTMModel.CreateTopology(G);
+  try
+    Started := GetTickCount64; W := A.Parameters;
+    WriteLn('GPU binary read: ',Length(W),' parameters in ',GetTickCount64-Started,' ms');
+    Started := GetTickCount64; Name := A.StateText;
+    WriteLn('GPU text export: ',Length(Name),' bytes in ',GetTickCount64-Started,' ms');
+  finally A.Free; end;
+end;
+
 begin
   try
     TestDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'test-data' + DirectorySeparator;
@@ -556,7 +659,8 @@ begin
     TestTopologyGraph;
     TestPreferences;
     TestReviewedIOAndInheritance;
-    if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin TestGPU; TestStackGPU; end;
+    TestBinaryCheckpoints;
+    if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin TestGPU; TestStackGPU; TestBinaryGPU; end;
     WriteLn('PASS: ', Passed, ' checks');
   except on E: Exception do begin WriteLn(E.ClassName, ': ', E.Message); Halt(1); end; end;
 end.

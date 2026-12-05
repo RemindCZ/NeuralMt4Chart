@@ -2883,6 +2883,89 @@ public:
         return MQL_TRUE;
     }
 
+    // Binary parameter order is identical to V3/V4 serialization. No text round-trip.
+    std::vector<GPUMemory<float>*> ParameterBuffers() {
+        if (lstm_layers.empty() || !output_layer || !output_layer->is_valid)
+            throw std::runtime_error("Model has no initialized output");
+        std::vector<GPUMemory<float>*> buffers;
+        for (auto& l : lstm_layers) {
+            if (!l->is_valid) throw std::runtime_error("Unbound model layer");
+            buffers.push_back(&l->W); buffers.push_back(&l->b);
+            if (auto* g=dynamic_cast<GRULayer*>(l.get())) {
+                for (auto* b : {&g->Wn_x,&g->Wn_h,&g->bn_x,&g->bn_h}) buffers.push_back(b);
+            }
+        }
+        buffers.push_back(&output_layer->W); buffers.push_back(&output_layer->b);
+        return buffers;
+    }
+
+    int ParameterCount() {
+        size_t n=0;
+        for (auto* b : ParameterBuffers()) n+=b->count;
+        if (n>static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw std::runtime_error("Parameter count exceeds binary ABI limit");
+        return static_cast<int>(n);
+    }
+
+    MQL_BOOL ReadParameters(double* out, int offset, int count) {
+        const int total=ParameterCount();
+        if (!out || offset<0 || count<=0 || offset>total || count>total-offset) {
+            SetError(L"Invalid binary parameter range"); return MQL_FALSE;
+        }
+        std::vector<float> chunk(65536);
+        size_t skip=static_cast<size_t>(offset), done=0;
+        for (auto* b : ParameterBuffers()) {
+            if (skip>=b->count) { skip-=b->count; continue; }
+            for (size_t pos=skip; pos<b->count && done<static_cast<size_t>(count);) {
+                size_t n=std::min(chunk.size(),std::min(b->count-pos,static_cast<size_t>(count)-done));
+                CUDA_CHECK_RET(cudaMemcpy(chunk.data(),b->ptr+pos,n*sizeof(float),cudaMemcpyDeviceToHost));
+                for (size_t i=0;i<n;++i) out[done+i]=chunk[i];
+                done+=n; pos+=n;
+            }
+            skip=0;
+            if (done==static_cast<size_t>(count)) break;
+        }
+        return MQL_TRUE;
+    }
+
+    MQL_BOOL WriteParameters(const double* values, int count) {
+        if (!values || count!=ParameterCount()) { SetError(L"Binary parameter count mismatch"); return MQL_FALSE; }
+        for (int i=0;i<count;++i) if (!dn::finite_float(values[i])) {
+            SetError(L"Non-finite or out-of-range binary parameter"); return MQL_FALSE;
+        }
+        auto buffers=ParameterBuffers();
+        std::vector<GPUMemory<float>> next(buffers.size());
+        std::vector<float> chunk(65536);
+        size_t offset=0;
+        // Allocate and upload every replacement before changing the current weights.
+        for (size_t k=0;k<buffers.size();++k) {
+            const size_t size=buffers[k]->count;
+            if (!next[k].alloc(size)) return MQL_FALSE;
+            for (size_t pos=0;pos<size;) {
+                size_t n=std::min(chunk.size(),size-pos);
+                for (size_t i=0;i<n;++i) chunk[i]=static_cast<float>(values[offset+pos+i]);
+                CUDA_CHECK_RET(cudaMemcpy(next[k].ptr+pos,chunk.data(),n*sizeof(float),cudaMemcpyHostToDevice));
+                pos+=n;
+            }
+            offset+=size;
+        }
+        for (auto& l : lstm_layers) {
+            for (auto* b : {&l->mW,&l->vW,&l->mb,&l->vb}) if (!b->zero()) return MQL_FALSE;
+            if (auto* g=dynamic_cast<GRULayer*>(l.get()))
+                for (auto* b : {&g->mWn_x,&g->vWn_x,&g->mWn_h,&g->vWn_h,
+                               &g->mbn_x,&g->vbn_x,&g->mbn_h,&g->vbn_h}) if (!b->zero()) return MQL_FALSE;
+        }
+        for (auto* b : {&output_layer->mW,&output_layer->vW,&output_layer->mb,&output_layer->vb})
+            if (!b->zero()) return MQL_FALSE;
+        for (size_t k=0;k<buffers.size();++k) *buffers[k]=std::move(next[k]);
+        for (auto& l : lstm_layers) l->has_snapshot=false;
+        output_layer->has_snapshot=false;
+        step=0; b1_pow=b2_pow=1.0f; serialize_buf.clear(); InvalidateBatch();
+        last_full_train_mse=0; m_final_mse.store(0); m_final_epochs.store(0);
+        m_progress.Reset(); m_state.store(TS_IDLE);
+        return MQL_TRUE;
+    }
+
     // Serialization
     std::string serialize_buf;
 
@@ -3375,6 +3458,26 @@ DLL_EXPORT double DLL_CALL DN_GetGradNorm(int h) try {
     net = FindAndLockExclusive(h, lk);
     return net ? (double)net->GetGradNorm() : 0.0;
 } catch (const std::exception& e) { SetError(L"%S: %S", "DN_GetGradNorm", e.what()); return 0; } catch (...) { SetError(L"Unhandled DLL exception"); return 0; }
+
+// Optional binary-weights extension 1; the existing 2.3.0 ABI remains compatible.
+DLL_EXPORT int DLL_CALL DN_GetWeightsVersion() { return 1; }
+DLL_EXPORT int DLL_CALL DN_ParameterCount(int h) try {
+    std::unique_lock<std::shared_mutex> lk; auto net=FindAndLockExclusive(h,lk);
+    return net ? net->ParameterCount() : 0;
+} catch (const std::exception& e) { SetError(L"DN_ParameterCount: %S",e.what()); return 0; }
+  catch (...) { SetError(L"Binary parameter exception"); return 0; }
+
+DLL_EXPORT MQL_BOOL DLL_CALL DN_GetParameters(int h, double* out, int offset, int count) try {
+    std::unique_lock<std::shared_mutex> lk; auto net=FindAndLockExclusive(h,lk);
+    return net ? net->ReadParameters(out,offset,count) : MQL_FALSE;
+} catch (const std::exception& e) { SetError(L"DN_GetParameters: %S",e.what()); return 0; }
+  catch (...) { SetError(L"Binary parameter exception"); return 0; }
+
+DLL_EXPORT MQL_BOOL DLL_CALL DN_SetParameters(int h, const double* values, int count) try {
+    std::unique_lock<std::shared_mutex> lk; auto net=FindAndLockExclusive(h,lk);
+    return net ? net->WriteParameters(values,count) : MQL_FALSE;
+} catch (const std::exception& e) { SetError(L"DN_SetParameters: %S",e.what()); return 0; }
+  catch (...) { SetError(L"Binary parameter exception"); return 0; }
 
 DLL_EXPORT int DLL_CALL DN_SaveState(int h) try {
     std::shared_ptr<SequenceModel> net;
