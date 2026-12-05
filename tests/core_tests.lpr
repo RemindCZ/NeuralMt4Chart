@@ -639,10 +639,48 @@ begin
   A := TLSTMModel.CreateTopology(G);
   try
     Started := GetTickCount64; W := A.Parameters;
-    WriteLn('GPU binary read: ',Length(W),' parameters in ',GetTickCount64-Started,' ms');
+    if LSTMHasBinaryWeights then Name := 'binary' else Name := 'legacy fallback';
+    WriteLn('GPU ',Name,' read: ',Length(W),' parameters in ',GetTickCount64-Started,' ms');
     Started := GetTickCount64; Name := A.StateText;
     WriteLn('GPU text export: ',Length(Name),' bytes in ',GetTickCount64-Started,' ms');
   finally A.Free; end;
+end;
+
+procedure TestValidationThreshold;
+var D: TMarketData; N: TNeuralNet; First,Second: TThresholdSelection;
+  G: TGenome; I,A,B,Trades,Side: Integer; X: TVector; Y,P,Equity,R: Double;
+begin
+  D := TMarketData.Create; N := nil;
+  try
+    D.MakeDemo(800,17); G := SmallGenome(nkBPN); N := TNeuralNet.Create(G);
+    N.PriceScale := D.PriceScale; N.VolumeScale := D.VolumeScale; N.Horizon := 3;
+    First := SelectValidationThreshold(N,D,2);
+    for I := D.ValidationEnd+1 to High(D.Bars) do begin
+      D.Bars[I].Open := D.Bars[I].Open*100;
+      D.Bars[I].High := D.Bars[I].High*100;
+      D.Bars[I].Low := D.Bars[I].Low*100;
+      D.Bars[I].Close := D.Bars[I].Close*100;
+      D.Bars[I].Volume := D.Bars[I].Volume+100000;
+    end;
+    Second := SelectValidationThreshold(N,D,2);
+    Check((First.ThresholdBps=Second.ThresholdBps) and
+      (First.ValidationNetPercent=Second.ValidationNetPercent) and (First.Trades=Second.Trades),
+      'changing every holdout bar cannot influence validation threshold selection');
+    Check((First.Candidates=17) and (First.Samples>0),'validation compares fixed grid plus flat candidate');
+    D.Bounds(dsValidation,G.WindowSize,N.Horizon,A,B); I := A; Equity := 1; Trades := 0;
+    while I<=B do begin
+      D.Sample(I,G.WindowSize,N.Horizon,N.PriceScale,N.VolumeScale,X,Y);
+      P := N.Predict(X)*N.PriceScale*10000; Side := 0;
+      if Abs(P)>2+First.ThresholdBps then begin
+        if P>0 then Side := 1 else Side := -1;
+        R := D.Bars[I+N.Horizon].Close/D.Bars[I+1].Open-1;
+        Equity := Equity*Max(0,1+Side*R-2/10000); Inc(Trades);
+      end;
+      Inc(I,N.Horizon);
+    end;
+    Check((Abs(First.ValidationNetPercent-(Equity-1)*100)<1e-10) and (First.Trades=Trades),
+      'selected validation threshold uses next-open execution and non-overlapping trades');
+  finally N.Free; D.Free; end;
 end;
 
 begin
@@ -660,7 +698,12 @@ begin
     TestPreferences;
     TestReviewedIOAndInheritance;
     TestBinaryCheckpoints;
-    if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin TestGPU; TestStackGPU; TestBinaryGPU; end;
+    TestValidationThreshold;
+    if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin
+      if FindCmdLineSwitch('require-binary') or FindCmdLineSwitch('-require-binary') then
+        Check(LSTMHasBinaryWeights,'binary GPU extension is loaded');
+      TestGPU; TestStackGPU; TestBinaryGPU;
+    end;
     WriteLn('PASS: ', Passed, ' checks');
   except on E: Exception do begin WriteLn(E.ClassName, ': ', E.Message); Halt(1); end; end;
 end.

@@ -14,21 +14,29 @@ type
     NetPercent, MaxDrawdown, CostBps, ThresholdBps: Double;
   end;
 
+  TThresholdSelection = record
+    ThresholdBps, CostBps, ValidationNetPercent, ValidationDrawdown: Double;
+    Trades, Candidates, Samples: Integer;
+  end;
+
+function SelectValidationThreshold(Net: TNeuralNet; Data: TMarketData;
+  CostBps: Double): TThresholdSelection;
+
 function RunHoldout(Net: TNeuralNet; Data: TMarketData; CostBps, ThresholdBps: Double;
   Rows: TStrings): TBacktest;
 
 implementation
 
-function RunHoldout(Net: TNeuralNet; Data: TMarketData; CostBps, ThresholdBps: Double;
+function RunPartition(Net: TNeuralNet; Data: TMarketData; Split: TDataSplit; CostBps, ThresholdBps: Double;
   Rows: TStrings): TBacktest;
 var A, B, I, N, Side: Integer; X: TVector;
   Y, P, Forecast, Equity, Peak, R, ExecReturn: Double;
 begin
-  if (CostBps < 0) or (ThresholdBps < 0) then raise Exception.Create('Costs and threshold must be non-negative');
+  if not Finite(CostBps) or not Finite(ThresholdBps) or (CostBps < 0) or (ThresholdBps < 0) then raise Exception.Create('Costs and threshold must be non-negative');
   Result.Trades := 0; Result.MaxDrawdown := 0; Result.NetPercent := 0;
   Result.CostBps := CostBps; Result.ThresholdBps := ThresholdBps;
-  Result.Metrics := Evaluate(Net, Data, dsTest, 0);
-  Data.Bounds(dsTest, Net.Genome.WindowSize, Net.Horizon, A, B);
+  Result.Metrics := Evaluate(Net, Data, Split, 0);
+  Data.Bounds(Split, Net.Genome.WindowSize, Net.Horizon, A, B);
   SetLength(Result.Equity, 0); SetLength(Result.Predicted, 0); SetLength(Result.Actual, 0);
   if Assigned(Rows) then begin
     Rows.Clear;
@@ -59,6 +67,55 @@ begin
     Inc(N); Inc(I, Net.Horizon); { No overlapping capital allocations. }
   end;
   Result.NetPercent := (Equity - 1) * 100;
+end;
+
+function RunHoldout(Net: TNeuralNet; Data: TMarketData; CostBps, ThresholdBps: Double;
+  Rows: TStrings): TBacktest;
+begin Result := RunPartition(Net, Data, dsTest, CostBps, ThresholdBps, Rows); end;
+
+function SelectValidationThreshold(Net: TNeuralNet; Data: TMarketData;
+  CostBps: Double): TThresholdSelection;
+const Grid: array[0..15] of Double = (0,0.5,1,2,3,5,8,13,21,34,55,89,144,233,377,500);
+var Forecasts, Returns, X: TVector; A,B,I,J,N,Side,Trades,BestTrades: Integer;
+  Y,P,Threshold,FlatThreshold,Equity,Peak,Drawdown,BestEquity,R: Double;
+begin
+  if not Finite(CostBps) or (CostBps<0) then raise Exception.Create('Invalid validation costs');
+  FillChar(Result,SizeOf(Result),0); Result.CostBps := CostBps;
+  Data.Bounds(dsValidation,Net.Genome.WindowSize,Net.Horizon,A,B);
+  N := (B-A) div Net.Horizon + 1; SetLength(Forecasts,N); SetLength(Returns,N);
+  I := A; FlatThreshold := 0;
+  for J := 0 to N-1 do begin
+    Data.Sample(I,Net.Genome.WindowSize,Net.Horizon,Net.PriceScale,Net.VolumeScale,X,Y);
+    P := Net.Predict(X)*Net.PriceScale*10000;
+    if not Finite(P) or (Abs(P)>1e8) then raise Exception.Create('Prediction outside calibration range');
+    Forecasts[J] := P; FlatThreshold := Max(FlatThreshold,Abs(P)-CostBps);
+    Returns[J] := Data.Bars[I+Net.Horizon].Close/Data.Bars[I+1].Open-1;
+    Inc(I,Net.Horizon);
+  end;
+  FlatThreshold := Ceil(FlatThreshold*10)/10+0.1;
+  BestEquity := -1; BestTrades := MaxInt;
+  { Pravidla se vybiraji na validaci. Test neni katalog prihodnych prahu. }
+  for I := 0 to Length(Grid) do begin
+    if I=Length(Grid) then Threshold := FlatThreshold else Threshold := Grid[I];
+    Equity := 1; Peak := 1; Drawdown := 0; Trades := 0;
+    for J := 0 to N-1 do begin
+      Side := 0;
+      if Forecasts[J]>CostBps+Threshold then Side := 1;
+      if Forecasts[J]<-CostBps-Threshold then Side := -1;
+      if Side<>0 then begin
+        Inc(Trades); R := Side*Returns[J]-CostBps/10000;
+        Equity := Equity*Max(0,1+R);
+      end;
+      Peak := Max(Peak,Equity); Drawdown := Max(Drawdown,100*(Peak-Equity)/Peak);
+    end;
+    if (Equity>BestEquity+1e-12) or ((Abs(Equity-BestEquity)<=1e-12) and
+      ((Trades<BestTrades) or ((Trades=BestTrades) and (Threshold>Result.ThresholdBps)))) then begin
+      BestEquity := Equity; BestTrades := Trades;
+      Result.ThresholdBps := Threshold; Result.ValidationNetPercent := (Equity-1)*100;
+      Result.ValidationDrawdown := Drawdown; Result.Trades := Trades;
+    end;
+  end;
+  Result.Candidates := Length(Grid)+1; Result.Samples := N;
 end;
 
 end.

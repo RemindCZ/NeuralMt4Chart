@@ -5,7 +5,7 @@ unit rf_focus;
 interface
 
 uses Classes, SysUtils, Math, Types, Forms, Controls, Graphics, ExtCtrls,
-  StdCtrls, rf_types, rf_data;
+  StdCtrls, rf_types, rf_data, rf_ui;
 
 type
   TPredictionFrame = record
@@ -361,6 +361,7 @@ constructor TPredictionDetail.Create(AOwner: TComponent);
 var Bar, Footer: TPanel; Button: TButton; Signature: TLabel;
 begin
   inherited CreateNew(AOwner, 0);
+  PixelsPerInch := 96; Font.PixelsPerInch := 96;
   Caption := 'NeuralMt4Chart | Detail predikce';
   Font.Name := 'Tahoma'; Font.Size := 9; Color := Back;
   DoubleBuffered := True; Position := poScreenCenter;
@@ -389,6 +390,8 @@ begin
   FStatus := TLabel.Create(Self); FStatus.Parent := Footer;
   FStatus.Left := 24; FStatus.Top := 4; FStatus.Font.Size := 8; FStatus.Font.Color := Muted;
   FView := TPredictionView.Create(Self); FView.Parent := Self; FView.Align := alClient;
+  if AOwner is TForm then ScaleDesktopForm(Self,TForm(AOwner).PixelsPerInch)
+  else ScaleDesktopForm(Self,Screen.PixelsPerInch);
 end;
 
 procedure TPredictionDetail.SetFrame(const Value: TPredictionFrame);

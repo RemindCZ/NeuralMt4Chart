@@ -1,4 +1,4 @@
-NN-REMIND 0.9 / NEURAL MARKET LABORATORY
+NN-REMIND 0.9.1 / NEURAL MARKET LABORATORY
 Tomáš Bělák / remind.cz
 =====================================
 
@@ -21,7 +21,8 @@ a slouží ke kontrole aplikace, nikoli jako doklad předpovídání skutečnéh
 2. Vyber rodinu, počet jedinců, vlákna, historii a skryté neurony.
 3. Spusť populaci. Pauza zachová celý běh, Stop zachová nejlepší validační síť.
 4. V záložce Populace / DNA prohlédni genotypy a mapu vah šampiona.
-5. Po dokončení vyhodnoť Test mimo učení a případně exportuj CSV.
+5. Po dokončení vyber práh na validaci, pak vyhodnoť Test mimo učení.
+   Neměň práh podle již zobrazeného testu. Výsledky lze exportovat do CSV.
 6. Ulož šampiona do .rnn. Soubor obsahuje váhy, topologii, seed,
    horizont, původ dat a normalizační konstanty. Lze jej opět načíst pro predikci.
    CPU modely ukládají také momentum; GPU checkpoint ukládá váhy bez stavu Adam.
@@ -52,7 +53,7 @@ snímky výsledků; nikdy nečte síť během aktualizace jejích vah.
 Po dokončení generace se zachovává nejlepší čtvrtina. Potomci vznikají výběrem
 z lepší poloviny, křížením kompatibilních sítí a mutací vah/learning rate.
 Topologická mutace může změnit okno, velikost vrstvy a ve smíšeném režimu rodinu;
-takový potomek začíná novými vahami. Šampion se archivuje nezávisle na populaci.
+potomek začíná novými vahami jen tehdy, když se topologie skutečně změnila. Šampion se archivuje nezávisle na populaci.
 Při stejné konfiguraci a datech je CPU seed reprodukovatelný bez ohledu na počet
 workerů. Vzorky pro SGD se losují pouze uvnitř trénovacího oddílu. Výsledek GPU
 se může nepatrně lišit podle GPU, ovladače a pořadí operací s plovoucí čárkou.
@@ -121,7 +122,8 @@ ROZŠÍŘENÍ GPU LSTM
 ------------------
 LSTM používá přímo MQL5GPULibrary_LSTM od RemindCZ, C ABI DN_* a CUDA.
 Zdroj: https://github.com/RemindCZ/MQL5GPULibrary_LSTM
-Připnutý commit: 1c36d029aa5a7be82fe29930cacd2373c69cae55, ABI verze 20300.
+Základ: commit 1c36d029aa5a7be82fe29930cacd2373c69cae55, ABI verze 20300.
+Přiložený zdroj přidává binární rozšíření vah verze 1; viz REVIEW-CHANGES.txt.
 MIT licence a její oznámení jsou přiložené. Viz external/ a THIRD_PARTY.txt.
 
 Vyber LSTM / RemindCZ CUDA nebo smíšenou populaci se všemi čtyřmi rodinami.
@@ -133,7 +135,7 @@ a načtení checkpointu obnovují váhy; optimalizátor GPU začíná znovu.
 
 GPU vyžaduje 64bit EXE, NVIDIA GPU, odpovídající ovladač, CUDA 13 runtime
 (cudart, cuBLAS, cuBLASLt, cuRAND) a Visual C++ x64 runtime. DLL leží vedle EXE;
-runtime se hledá v CUDA_PATH/bin/x64 nebo CUDA_PATH/bin. Přiložená DLL byla
+runtime se hledá nejprve vedle EXE, potom v CUDA_PATH/bin/x64 nebo CUDA_PATH/bin. Přiložená DLL byla
 sestavena pro architekturu 86 (RTX 3060). Bez GPU lze používat CPU rodiny.
 32bit sestavení obsahuje stejné rozhraní, GPU rodina oznámí požadavek na x64.
 
@@ -247,8 +249,8 @@ Karta Topologie (nebo dvojklik na graf šampióna v laboratoři):
   probíhá pouze mezi shodnými architekturami. Elita zachovává model.
 - Limit: 16 777 216 parametrů na model. Paměť a čas rostou s populací,
   velikostí vrstev a délkou sekvence; počet pracovníků nastav podle PC.
-- Vlastní modely se ukládají do REMIND-NN-2 se všemi vrstvami.
-  Původní REMIND-NN-1 se nadále načítá. GPU graf používá checkpoint V4.
+- Modely se ukládají do REMIND-NN-3 s textovou hlavičkou a binárními vahami.
+  Dosavadní REMIND-NN-1 a -2 se nadále načítají. Viz REVIEW-CHANGES.txt.
 
 GRAF SKUTEČNÉHO MODELU
 Přepínač Šampión / Návrh jasně odděluje uložený model od výchozího návrhu.
@@ -258,7 +260,8 @@ paměťový spoj. Jedná se o jeden časový krok se sdílenými vahami v sekven
 nikoli rozbalení všech časových kroků do samostatných kopií sítě.
 U GRU spoj sdružuje 3 váhy (z,r,n), u LSTM 4 (i,f,o,g), jak uvádí graf.
 Bias je zobrazen jako konstanta 1. GPU GRU má navíc oddělené biasy kandidáta
-(reset-after); CPU GRU používá reset-before. Paměťové spoje nemají vlastní váhu.
+(reset-after), h=(1-z)*h_prev+z*n; CPU používá reset-before,
+h=z*h_prev+(1-z)*n. Tyto konvence nejsou přímo zaměnitelné. Paměťové spoje nemají vlastní váhu.
 Počet parametrů grafu se kontroluje proti modelu při zobrazení šampióna.
 Zoom 25–200 %, vodorovný i svislý posuv, kliknutí na jednotku pro podrobnosti.
 Nad 12 000 spoji je výchozí filtr spojů vybraného uzlu; přepínač Všechny spoje

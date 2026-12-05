@@ -32,6 +32,7 @@ type
 
 procedure EnsureLSTM;
 function LSTMVersion: Integer;
+function LSTMHasBinaryWeights: Boolean;
 
 implementation
 
@@ -142,6 +143,9 @@ end;
 
 function LSTMVersion: Integer;
 begin EnsureLSTM; Result := DNVersion(); end;
+
+function LSTMHasBinaryWeights: Boolean;
+begin EnsureLSTM; Result := Assigned(DNGetParameters) and Assigned(DNSetParameters); end;
 
 procedure TLSTMModel.Check(Code: Integer; const Operation: string);
 begin

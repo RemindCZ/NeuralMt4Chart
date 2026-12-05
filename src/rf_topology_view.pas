@@ -4,7 +4,7 @@ unit rf_topology_view;
 
 interface
 
-uses Classes, SysUtils, Math, Types, Controls, Graphics, rf_types, rf_topology;
+uses Classes, SysUtils, Math, Types, Controls, Graphics, rf_types, rf_topology, rf_ui;
 
 type
   TTopologyView = class(TGraphicControl)
@@ -68,8 +68,8 @@ end;
 procedure TTopologyView.SizeGraph;
 begin
   if Assigned(FGraph) and not FOverview then
-    SetBounds(Left, Top, Max(300, Round(FGraph.Width * FZoom / 100)),
-      Max(240, Round(FGraph.Height * FZoom / 100)));
+    SetBounds(Left, Top, Max(300, Round(FGraph.Width * Scale)),
+      Max(240, Round(FGraph.Height * Scale)));
 end;
 
 procedure TTopologyView.SetZoom(Value: Integer);
@@ -83,9 +83,9 @@ begin FOverview := Value; SizeGraph; Invalidate; end;
 
 function TTopologyView.Scale: Double;
 begin
-  Result := FZoom / 100;
+  Result := FZoom / 100 * UI(Self,100) / 100;
   if FOverview and Assigned(FGraph) then
-    Result := Max(0.001, Min((Width - 16) / FGraph.Width, (Height - 78) / (FGraph.Height - 84)));
+    Result := Max(0.001, Min((Width - UI(Self,16)) / FGraph.Width, (Height - UI(Self,78)) / (FGraph.Height - 84)));
 end;
 
 function TTopologyView.SelectionText: string;
@@ -130,7 +130,7 @@ procedure TTopologyView.Paint;
 var S: Double; I, J, K, A, B, X1, X2, Y1, Y2, Radius, OffsetY: Integer;
   Link: TTopologyLinkGroup; N: TTopologyNode; C: TColor; Clip: TRect; T: string;
   function PX(X: Integer): Integer;
-  begin Result := Round(X*S); if FOverview then Inc(Result, 8); end;
+  begin Result := Round(X*S); if FOverview then Inc(Result, UI(Self,8)); end;
   function PY(Y: Integer): Integer;
   begin Result := Round(Y*S) + OffsetY; end;
   procedure DrawLink(FromNode, ToNode: Integer);
@@ -160,13 +160,13 @@ var S: Double; I, J, K, A, B, X1, X2, Y1, Y2, Radius, OffsetY: Integer;
 begin
   Canvas.Pen.Style := psSolid; Canvas.Pen.Mode := pmCopy; Canvas.Pen.Width := 1;
   Canvas.Brush.Style := bsSolid; Canvas.Brush.Color := Bg; Canvas.FillRect(ClientRect);
-  Canvas.Font.Name := 'Tahoma'; Canvas.Font.Size := 9; Canvas.Font.Style := []; Canvas.Font.Color := Ink;
+  Canvas.Font.Name := 'Tahoma'; Canvas.Font.Height := -UI(Self,12); Canvas.Font.Style := []; Canvas.Font.Color := Ink;
   if not Assigned(FGraph) then begin
-    Canvas.TextOut(16, 16, 'TOPOLOGIE ŠAMPIONA');
-    Canvas.TextOut(16, 42, 'Síť čeká na první validační výsledek.'); Exit;
+    Canvas.TextOut(UI(Self,16), UI(Self,16), 'TOPOLOGIE ŠAMPIONA');
+    Canvas.TextOut(UI(Self,16), UI(Self,42), 'Síť čeká na první validační výsledek.'); Exit;
   end;
   S := Scale; OffsetY := 0;
-  if FOverview then OffsetY := 52 - Round(84*S);
+  if FOverview then OffsetY := UI(Self,52) - Round(84*S);
   Radius := Max(1, Round(12*S)); Clip := Canvas.ClipRect;
   for I := 0 to High(FGraph.Groups) do begin
     Link := FGraph.Groups[I];
@@ -180,7 +180,7 @@ begin
       end else for B := Link.Target to Link.Target + Link.TargetCount - 1 do DrawLink(A,B);
     end;
   end;
-  Canvas.Font.Size := Max(6, Round(8*S)); Canvas.Brush.Color := Bg;
+  Canvas.Font.Height := -Max(8, Round(11*S)); Canvas.Brush.Color := Bg;
   for I := 0 to High(FGraph.Nodes) do begin
     N := FGraph.Nodes[I]; X1 := PX(N.X); Y1 := PY(N.Y);
     if (X1 + Radius < Clip.Left) or (X1-Radius > Clip.Right) or
@@ -201,17 +201,17 @@ begin
       Canvas.TextOut(X1-Canvas.TextWidth(N.Caption) div 2,Y1-Canvas.TextHeight(N.Caption) div 2,N.Caption);
     Canvas.Brush.Style := bsSolid;
   end;
-  Canvas.Brush.Color := Bg; Canvas.Font.Color := Ink; Canvas.Font.Size := 9;
+  Canvas.Brush.Color := Bg; Canvas.Font.Color := Ink; Canvas.Font.Height := -UI(Self,12);
   if FOverview then begin
-    Canvas.TextOut(12,10,FTitle); Canvas.Font.Size := 8;
+    Canvas.TextOut(UI(Self,12),UI(Self,10),FTitle); Canvas.Font.Height := -UI(Self,11);
     T := Format('%d vrstev / %d jednotek / %d parametrů', [FGraph.Genome.LayerCount,FGraph.UnitCount,FGraph.ParameterCount]);
-    Canvas.TextOut(12,29,T);
+    Canvas.TextOut(UI(Self,12),UI(Self,29),T);
     if FAllLinks then T := 'Všechny uzly a spoje / dvojklik: detail'
     else T := 'Všechny uzly / filtr spojů / dvojklik: detail';
-    Canvas.TextOut(12,Height-20,T);
+    Canvas.TextOut(UI(Self,12),Height-UI(Self,20),T);
   end else begin
-    Canvas.TextOut(12,12,FTitle);
-    Canvas.Font.Size := Max(7,Round(8*S));
+    Canvas.TextOut(UI(Self,12),UI(Self,12),FTitle);
+    Canvas.Font.Height := -Max(9,Round(11*S));
     Canvas.TextOut(PX(20),PY(62),'VSTUPY'); Canvas.TextOut(PX(FGraph.Width-125),PY(62),'VÝSTUP');
     for K := 0 to FGraph.Genome.LayerCount - 1 do begin
       T := Format('L%d / %s / %d', [K+1,LayerKindName(FGraph.Genome.Layers[K].Kind),FGraph.Genome.Layers[K].Neurons]);

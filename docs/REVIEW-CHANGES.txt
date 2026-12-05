@@ -1,0 +1,110 @@
+NN-REMIND 0.9.1 / KONTROLA A ÚPRAVY
+==================================
+
+GENETIKA A SOUBORY
+Potomek přebírá naučené váhy rodiče, pokud se po návrhu mutace nezmění
+skutečná topologie. Změna ID/seedu sama o sobě síť znovu neinicializuje.
+Po změně tvaru vznikne nová síť; křížení a mutace vah pokračují jako dříve.
+
+Ukládání modelu používá jedinečný dočasný soubor ve stejné složce, flush
+na disk a MoveFileExW s náhradou původního souboru. Při zámku se operace
+krátce opakuje; chyba ponechá předchozí model nedotčený.
+
+REMIND-NN-3
+Nový .rnn obsahuje malou textovou INI hlavičku a binární vektory.
+Všechna celá čísla i IEEE-754 double jsou little-endian (Win32/Win64).
+Obálka má 24 bajtů:
+  0..7   ASCII RMDNN3 + CR LF
+  8..11  uint32 počet bajtů INI hlavičky (1..65536)
+ 12..15  uint32 počet parametrů (1..16777216)
+ 16..19  uint32 počet moment (0 pro GPU, jinak stejný jako počet parametrů)
+ 20..23  CRC-32/ISO-HDLC nad hlavičkou, vahami a momentem v tomto pořadí
+Následuje hlavička UTF-8, váhy jako double[], potom CPU momentum double[].
+CPU WeightLayout=CPU-1; GPU WeightLayout=CUDA-V3-V4. Hlavička uchovává
+vrstvy, typy, aktivace, původ dat, normalizaci, horizont a rodokmen.
+Rozměry, přesná délka souboru, CRC, konečnost hodnot a soulad topologie
+se ověřují před zveřejněním načteného modelu. Staré REMIND-NN-1 a -2
+se nadále načítají. Starší aplikace nový formát neotevře.
+CPU momentum se zachovává přesně. GPU Adam se neukládá, stejně jako dříve.
+
+GPU LSTM / BINÁRNÍ ROZŠÍŘENÍ
+Základ knihovny: RemindCZ/MQL5GPULibrary_LSTM,
+commit 1c36d029aa5a7be82fe29930cacd2373c69cae55.
+Lokální rozšíření zdroje přidává DN_GetWeightsVersion()=1,
+DN_ParameterCount, DN_GetParameters a DN_SetParameters. DN_GetVersion
+zůstává 20300 kvůli kompatibilitě dosavadních klientů. Deklarace a smlouva
+jsou v external/MQL5GPULibrary_LSTM/include/MQL5GPULibrary.h.
+
+Pořadí binárních parametrů odpovídá textovým checkpointům V3/V4:
+W, b každé vrstvy; u GRU navíc Wn_x, Wn_h, bn_x, bn_h; nakonec W,b výstupu.
+Přenos používá pole double, výpočet a uložení na GPU zůstávají float.
+Čtení dovoluje podrozsah, takže náhled stahuje nejvýše 512 vah. Zápis
+kontroluje celý vektor a připraví nové GPU buffery před výměnou vah.
+Neplatná hodnota/tvar nepoškodí původní model. Zápis resetuje Adam
+a staré snapshoty. Každý handle se zamyká samostatně.
+
+Inicializace již nepotřebuje pomocnou predikci. Evoluce a klonování
+přenášejí čísla přímo; text se používá pouze při importu starého formátu
+nebo jako kompatibilní cesta pro DLL bez binárního rozšíření.
+TNeuralNet.Weights je na GPU líný snímek; UI používá PreviewWeights(512)
+a ParameterCount, takže neudržuje zbytečnou úplnou kopii každého modelu.
+
+Loader nejprve zkusí runtime vedle EXE a standardní systémové adresáře.
+Potom případně krátkodobě přidá CUDA_PATH/bin/x64 nebo CUDA_PATH/bin
+pomocí AddDllDirectory a po LoadLibraryExW adresář odebere. Nemění globální
+SetDllDirectory. CUDA runtime není přibalen; samotný Toolkit není potřeba,
+pokud jsou potřebné runtime DLL dostupné vedle EXE. NVIDIA driver je nutný.
+Podklad: Microsoft Learn, AddDllDirectory / LoadLibraryExW / RemoveDllDirectory.
+https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw
+
+CSV A ŽIVÝ MŮSTEK
+Tvrzení, že Reset(TextFile) používá FileMode=2, se v místním FPC nepotvrdilo:
+rtl/inc/text.inc volá OpenText(t,fmInput,0). Změna čte CSV explicitním
+sdíleným streamem a opakuje otevření při dočasném zámku.
+Čas přijímá rok-měsíc-den s oddělovačem -, . nebo /, čas s jedno-/dvoumístnou
+hodinou, ISO T, zlomky sekund (1..9 číslic, přesnost na milisekundy) a volitelně
+Z nebo ±HH:MM. Výslovný offset se převádí na UTC; čas bez offsetu zůstává
+v časové zóně dat/brokera. Neplatné konce řetězce se odmítají.
+Při krátkém nesouladu bars.csv/quote.ini se čeká na synchronizaci; historie
+se nepřijme a token se zkusí znovu. Rozpracovaná svíčka se před každým tickem
+odstraní a přidá pouze z odpovídajícího snímku. Paint nemění veřejný kurzor.
+
+VALIDAČNÍ PRÁH
+Tlačítko Najít práh na validaci používá jen prostředních 20 % dat.
+Porovná 0; 0.5; 1; 2; 3; 5; 8; 13; 21; 34; 55; 89; 144; 233; 377; 500 bp
+nad náklady a kandidáta bez obchodů odvozeného z maxima validační predikce.
+Vybírá nejvyšší konečnou equity po nákladech. Při shodě preferuje méně
+obchodů, pak vyšší práh. Predikce se počítá pouze jednou na validační vzorek.
+Vstup je příští open, výstup close horizontu; pozice se nepřekrývají, bez páky.
+Vybraný práh se vloží do pole a až samostatné Vyhodnotit test použije posledních
+20 %. Výběr se zaznamená v Deníku a původ prahu v testovacím reportu.
+Validace již slouží také k výběru sítě, tedy nejde o další nezávislý test.
+Ruční změny jsou možné; opakované ladění podle testu ruší jeho nezávislost.
+
+GRU A ROZHRANÍ
+CPU zachovává h=z*h_prev+(1-z)*n, reset-before; GPU zachovává
+h=(1-z)*h_prev+z*n, reset-after se dvěma biasy kandidáta. Detail uzlu uvádí
+obě konvence. Váhy těchto implementací nelze bez převodu zaměňovat.
+Rozhraní zachovává Tahoma a standardní Windows ovládání. Širší levý panel,
+sloupce vrstev a společné DPI měřítko odstraňují ořezané popisky. Texty grafů
+mají stejné měřítko jako ovládací prvky; velikost okna respektuje pracovní plochu.
+Záložky používají přímé reference. Jednotky explicitně deklarují UTF-8;
+samotný dřívější snímek obrazovky neprokazoval ztrátu znaků při konverzi.
+
+OVĚŘENÍ
+CPU: 163 kontrol, Win64 FPC 3.2.2 i Win32 FPC 3.0.0.
+CUDA: kompletní sada plus explicitní ověření binárního rozšíření; protokol
+CORE-TESTS.txt. Starší DLL bez rozšíření: 216 kontrol úspěšně.
+Testy zahrnují numerické gradienty, paralelní populace, staré checkpointy,
+poškozený/zkrácený soubor, atomický zápis při zámku, milion parametrů,
+GPU přenos/predikci, neplatný GPU upload a nezávislost prahu na testových datech.
+Milionový model má 1 034 753 parametrů a 16 556 609 bajtů; lokální uložení
+s načtením přibližně 0.5–0.9 s. GPU čtení 268 805 parametrů přes novou ABI
+bylo pod rozlišením časovače, stará textová cesta přibližně 0.95 s.
+Nejde o univerzální benchmark; záleží na sestavení, GPU a disku.
+GUI smoke: učení, kalibrace, test, export, topologie, F8, 150% měřítko
+i souběžné obnovování místního živého můstku. Viz GUI-review-*.txt.
+
+CI .github/workflows/pascal.yml instaluje konkrétní Lazarus 1.6.2 a 3.0
+na windows-2022 a spouští build.ps1 -Tests -DebugBuild. Akce jsou připnuté
+na ověřené SHA. GPU testy vyžadují skutečnou NVIDIA GPU a běží lokálně.

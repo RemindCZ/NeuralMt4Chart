@@ -3,7 +3,7 @@ object Workbench: TWorkbench
   Height = 880
   Top = 70
   Width = 1360
-  Caption = 'NN-Remind 0.9 | Neural market laboratory | remind.cz'
+  Caption = 'NN-Remind 0.9.1 | Neural market laboratory | remind.cz'
   ClientHeight = 880
   ClientWidth = 1360
   Constraints.MinHeight = 740

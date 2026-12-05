@@ -7,7 +7,7 @@ if (-not $stage.StartsWith(([IO.Path]::GetFullPath($PSScriptRoot) + '\'), [Strin
 }
 if (Test-Path -LiteralPath $stage) { throw 'Package directory already exists; choose a fresh -Destination.' }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
-foreach ($dir in @('src','tests','docs','mt5','data')) {
+foreach ($dir in @('src','tests','docs','mt5','data','.github')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $dir) -Destination (Join-Path $stage $dir) -Recurse
 }
 foreach ($file in @('NeuralMT4chart.lpr','NeuralMT4chart.lpi','NeuralMT4chart.ico','app.rc','app.res','app.manifest',

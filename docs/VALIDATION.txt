@@ -108,3 +108,17 @@ zámek čtení i zápisu, zachování předchozích hodnot, opakování po odem�
 zachování cizích klíčů a úklid dočasné transakce.
 GUI spuštěno při exkluzivně zamčeném INI: dokončilo výcvik, graf, detail,
 test i export; hash původního INI se nezměnil. GUI-preferences-locked.txt.
+
+
+OVĚŘENÍ ÚPRAV 0.9.1
+Win32 FPC 3.0.0 i Win64 FPC 3.2.2: 163 CPU kontrol úspěšně,
+kontrolní i release sestavení. Win64 s binární CUDA ABI: 217 kontrol.
+Původní DLL bez binárního rozšíření: 216 kontrol přes kompatibilní cestu.
+Testovány .rnn formáty 1/2/3, identické váhy a CPU momentum po převodu,
+poškození/zkrácení binárního souboru, uložení přes zamčený model,
+beze změny původního souboru, milion parametrů, neplatný GPU upload,
+částečný GPU náhled a převod přes starý textový checkpoint.
+Validační práh zůstává stejný při změně všech testovacích OHLC a objemů.
+GUI s měřítkem 150 %: GPU populace, kalibrace, holdout, F8 a přesná
+topologie 197 parametrů; samostatný běh s obnovou živého můstku 147 parametrů.
+Detaily návrhů, formátu a metodiky: REVIEW-CHANGES.txt.

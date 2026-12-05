@@ -8,7 +8,9 @@ Lazarus LCL and Free Pascal runtime
 
 GPU LSTM extension: RemindCZ/MQL5GPULibrary_LSTM
   https://github.com/RemindCZ/MQL5GPULibrary_LSTM
-  Source commit: 1c36d029aa5a7be82fe29930cacd2373c69cae55
+  Upstream base commit: 1c36d029aa5a7be82fe29930cacd2373c69cae55
+  Local binary-weights extension 1: kernel.cu and include/MQL5GPULibrary.h.
+  Details: docs/REVIEW-CHANGES.txt.
   MIT. Full license: docs/LICENSE-MQL5GPULibrary_LSTM.txt.
   Source is kept under external/MQL5GPULibrary_LSTM; Pascal ABI adapter is
   src/rf_lstm.pas. The supplied binary uses the classic CUDA DN_* interface.

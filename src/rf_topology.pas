@@ -119,7 +119,7 @@ begin
         lkDense, lkRNN: Result := Result + ActivationName(L.Activation);
         lkGRU: begin
           Result := Result + 'z,r: sigmoid; n: tanh; 3 váhy na spoj';
-          if Genome.UseGPU then Result := Result + '; reset-after / 4 biasy' else Result := Result + '; reset-before / 3 biasy';
+          if Genome.UseGPU then Result := Result + '; h=(1-z)*h-+z*n; reset-after / 4 biasy' else Result := Result + '; h=z*h-+(1-z)*n; reset-before / 3 biasy';
         end;
         lkLSTM: Result := Result + 'i,f,o: sigmoid; g: tanh; c=f*c-+i*g; h=o*tanh(c); 4 váhy na spoj';
       end;

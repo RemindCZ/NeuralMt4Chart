@@ -7,7 +7,7 @@ interface
 uses Classes, SysUtils, Math, IniFiles, Forms, Controls, Graphics, Dialogs,
   StdCtrls, ExtCtrls, ComCtrls, Grids, Spin, Menus, LCLType, rf_types, rf_data,
   rf_network, rf_population, rf_analysis, rf_charts, rf_stream, rf_focus,
-  rf_topology_view, rf_topology_editor, rf_preferences;
+  rf_topology_view, rf_topology_editor, rf_preferences, rf_ui;
 
 type
   TWorkbench = class(TForm)
@@ -20,6 +20,11 @@ type
     FRows: TStringList;
     FTimer: TTimer;
     FPages: TPageControl;
+    FLabTab, FTestTab, FLiveTab, FTopologyTab: TTabSheet;
+    FCalibration: TThresholdSelection;
+    FCalibrationRevision: Integer;
+    FCalibrationSource: string;
+    FThresholdInfo: TLabel;
     FDataInfo, FModelInfo, FTestInfo, FLog: TMemo;
     FGrid, FMiniGrid, FDataGrid: TStringGrid;
     FMarket, FLoss, FPrediction, FWeights, FEquity, FTestPlot: TLabChart;
@@ -76,6 +81,8 @@ type
     procedure SaveModel(Sender: TObject);
     procedure LoadModel(Sender: TObject);
     procedure TestModel(Sender: TObject);
+    procedure CalibrateThreshold(Sender: TObject);
+    function CalibratedThreshold: Boolean;
     procedure ExportReport(Sender: TObject);
     procedure ExportScores(Sender: TObject);
     procedure ExportLog(Sender: TObject);
@@ -123,7 +130,7 @@ function IntControl(Owner: TComponent; Parent: TWinControl; const Text: string;
 begin
   LabelAt(Owner, Parent, Text, X, Y);
   Result := TSpinEdit.Create(Owner); Result.Parent := Parent;
-  Result.SetBounds(X, Y + 18, 107, 25); Result.MinValue := Lo; Result.MaxValue := Hi; Result.Value := Value;
+  Result.SetBounds(X, Y + 18, 120, 25); Result.MinValue := Lo; Result.MaxValue := Hi; Result.Value := Value;
 end;
 
 function FloatControl(Owner: TComponent; Parent: TWinControl; const Text: string;
@@ -131,7 +138,7 @@ function FloatControl(Owner: TComponent; Parent: TWinControl; const Text: string
 begin
   LabelAt(Owner, Parent, Text, X, Y);
   Result := TFloatSpinEdit.Create(Owner); Result.Parent := Parent;
-  Result.SetBounds(X, Y + 18, 107, 25); Result.MinValue := Lo; Result.MaxValue := Hi;
+  Result.SetBounds(X, Y + 18, 120, 25); Result.MinValue := Lo; Result.MaxValue := Hi;
   Result.DecimalPlaces := Digits; Result.Increment := Step; Result.Value := Value;
 end;
 
@@ -162,12 +169,17 @@ begin
 end;
 
 constructor TWorkbench.Create(AOwner: TComponent);
-var D: TMarketData; FileName: string;
+var D: TMarketData; FileName: string; TargetPPI: Integer;
 begin
   inherited Create(AOwner);
+  PixelsPerInch := 96; Font.PixelsPerInch := 96;
   FRows := TStringList.Create; FLastHistory := -1; FBridge := TMT5Bridge.Create;
   FSmoke := FindCmdLineSwitch('smoke') or FindCmdLineSwitch('-smoke');
-  BuildUI; Preferences(False); DemoData(nil);
+  BuildUI;
+  TargetPPI := Screen.PixelsPerInch;
+  if CommandValue('ui-scale') <> '' then TargetPPI := Round(96*StrToInt(CommandValue('ui-scale'))/100);
+  ScaleDesktopForm(Self,Max(96,Min(288,TargetPPI)));
+  Preferences(False); DemoData(nil);
   FileName := CommandValue('data');
   if FileName <> '' then begin
     D := TMarketData.Create;
@@ -179,7 +191,7 @@ begin
   FileName := CommandValue('model');
   if FileName <> '' then begin FModel := TNeuralNet.Load(FileName); RefreshPreview; end;
   if FindCmdLineSwitch('live') or FindCmdLineSwitch('-live') then begin
-    ConnectLive(nil); FPages.ActivePageIndex := 5;
+    ConnectLive(nil); FPages.ActivePage := FLiveTab;
   end;
   OnResize := @ResizePanels; OnCloseQuery := @Closing;
   ResizePanels(nil);
@@ -203,7 +215,7 @@ end;
 
 procedure TWorkbench.BuildUI;
 var Header, Bar, LeftSide, P, P2, DataBar, TestBar: TPanel;
-  Scroll: TScrollBox; Group: TGroupBox; Tab, LabTab: TTabSheet;
+  Scroll: TScrollBox; Group: TGroupBox; Tab: TTabSheet;
   L: TLabel; MenuBar: TMainMenu; Root: TMenuItem; Cfg: TRunConfig;
   function Page(const CaptionText: string): TTabSheet;
   begin Result := TTabSheet.Create(Self); Result.PageControl := FPages; Result.Caption := CaptionText; end;
@@ -257,44 +269,44 @@ begin
   ButtonAt(Self, Bar, 'Detail predikce / F8', 958, 6, 157, @OpenPredictionDetail);
   FStatus := TStatusBar.Create(Self); FStatus.Parent := Self; FStatus.SimplePanel := True;
   FProgress := TProgressBar.Create(Self); FProgress.Parent := Self; FProgress.Align := alBottom; FProgress.Height := 10;
-  LeftSide := Panel(Self, Self, alLeft, 252);
+  LeftSide := Panel(Self, Self, alLeft, 288);
   Scroll := TScrollBox.Create(Self); Scroll.Parent := LeftSide; Scroll.Align := alClient;
   Scroll.HorzScrollBar.Visible := False; Scroll.BorderStyle := bsNone;
-  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 6, 235, 500);
+  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 6, 270, 500);
   Group.Caption := '  Genetická populace  ';
   LabelAt(Self, Group, 'Rodina neuronových sítí', 9, 21);
   FFamily := TComboBox.Create(Self); FFamily.Parent := Group;
-  FFamily.SetBounds(9, 39, 216, 25); FFamily.Style := csDropDownList;
+  FFamily.SetBounds(9, 39, 250, 25); FFamily.Style := csDropDownList;
   FFamily.Items.Add('Smíšená: BPN + RNN + GRU'); FFamily.Items.Add('BPN / backpropagation');
   FFamily.Items.Add('Elman RNN / BPTT'); FFamily.Items.Add('GRU / BPTT'); FFamily.ItemIndex := 0;
   FFamily.Items.Add('LSTM / RemindCZ CUDA'); FFamily.Items.Add('BPN + RNN + GRU + LSTM CUDA');
   FPopulation := IntControl(Self, Group, 'Počet jedinců', 9, 74, Cfg.Population, 2, 32);
-  FWorkers := IntControl(Self, Group, 'Pracovní vlákna', 122, 74, Cfg.Workers, 1, 16);
+  FWorkers := IntControl(Self, Group, 'Pracovní vlákna', 140, 74, Cfg.Workers, 1, 16);
   FGenerations := IntControl(Self, Group, 'Generací', 9, 126, Cfg.Generations, 1, 200);
-  FEpochs := IntControl(Self, Group, 'Epoch / generaci', 122, 126, Cfg.EpochsPerGeneration, 1, 50);
+  FEpochs := IntControl(Self, Group, 'Epoch / generaci', 140, 126, Cfg.EpochsPerGeneration, 1, 50);
   FWindow := IntControl(Self, Group, 'Historie [svíčky]', 9, 178, Cfg.WindowSize, 4, 96);
-  FHidden := IntControl(Self, Group, 'Skryté neurony', 122, 178, Cfg.HiddenSize, 4, 48);
+  FHidden := IntControl(Self, Group, 'Skryté neurony', 140, 178, Cfg.HiddenSize, 4, 48);
   FHorizon := IntControl(Self, Group, 'Horizont [svíčky]', 9, 230, Cfg.Horizon, 1, 24);
-  FSamples := IntControl(Self, Group, 'Vzorků / epochu', 122, 230, Cfg.SamplesPerEpoch, 16, 4096);
+  FSamples := IntControl(Self, Group, 'Vzorků / epochu', 140, 230, Cfg.SamplesPerEpoch, 16, 4096);
   FRate := FloatControl(Self, Group, 'Rychlost učení η', 9, 282, Cfg.Rate, 0.00005, 0.02, 0.0005, 5);
-  FMutation := FloatControl(Self, Group, 'Mutace [0–1]', 122, 282, Cfg.Mutation, 0, 1, 0.01, 2);
+  FMutation := FloatControl(Self, Group, 'Mutace [0–1]', 140, 282, Cfg.Mutation, 0, 1, 0.01, 2);
   FSeed := IntControl(Self, Group, 'Seed experimentu', 9, 334, Cfg.Seed, 1, 100000000);
-  L := LabelAt(Self, Group, 'Elitismus: 25 %'#10'Křížení + mutace'#10'Gradient clip: 5', 122, 347); L.Font.Size := 8;
-  ButtonAt(Self, Group, 'Topologie / vrstvy / genetika…', 9, 411, 216, @OpenTopology);
+  L := LabelAt(Self, Group, 'Elitismus: 25 %'#10'Křížení + mutace'#10'Gradient clip: 5', 140, 347); L.Font.Size := 8;
+  ButtonAt(Self, Group, 'Topologie / vrstvy / genetika…', 9, 411, 250, @OpenTopology);
   L := LabelAt(Self, Group, 'Výběr podle VALIDACE.'#10'Testovací část se nepoužívá k evoluci.', 9, 450);
   L.Font.Size := 8;
-  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 518, 235, 192);
+  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 518, 270, 192);
   Group.Caption := '  Datový soubor / 60 : 20 : 20  '; FDataInfo := MemoIn(Self, Group);
   FDataInfo.Font.Size := 8; FDataInfo.BorderStyle := bsNone;
   FPages := TPageControl.Create(Self); FPages.Parent := Self; FPages.Align := alClient;
-  LabTab := Page('Laboratoř');
-  P := Panel(Self, LabTab, alBottom, 155);
+  FLabTab := Page('Laboratoř');
+  P := Panel(Self, FLabTab, alBottom, 155);
   FMiniGrid := TStringGrid.Create(Self); FMiniGrid.Parent := P; FMiniGrid.Align := alClient; SetupGrid(FMiniGrid, 9);
-  FTopPair := Panel(Self, LabTab, alTop, 260);
+  FTopPair := Panel(Self, FLabTab, alTop, 260);
   FMarket := Chart(FTopPair, alLeft, '01  /  TRŽNÍ DATA', 'Posledních 120 svíček / OHLC'); FMarket.Mode := cmCandles;
   FPrediction := Chart(FTopPair, alClient, '02  /  VALIDAČNÍ PREDIKCE', 'Logaritmické výnosy [bp] / zmrazená nejlepší síť');
   FPrediction.LegendA := 'predikce'; FPrediction.LegendB := 'skutečnost';
-  FBottomPair := Panel(Self, LabTab, alClient, 260);
+  FBottomPair := Panel(Self, FLabTab, alClient, 260);
   FLoss := Chart(FBottomPair, alLeft, '03  /  PRŮBĚH UČENÍ', 'Průměrný train loss / nejlepší validační MSE');
   FLoss.LegendA := 'train (½ MSE)'; FLoss.LegendB := 'validace (MSE)';
   FTopology := TTopologyView.Create(Self); FTopology.Parent := FBottomPair;
@@ -309,11 +321,13 @@ begin
   ButtonAt(Self, DataBar, 'Zobrazit 500 řádků', 130, 23, 140, @UpdateDataGrid);
   LabelAt(Self, DataBar, 'Chronologické oddíly; normalizace se počítá pouze z tréninku.', 286, 28);
   FDataGrid := TStringGrid.Create(Self); FDataGrid.Parent := Tab; FDataGrid.Align := alClient; SetupGrid(FDataGrid, 9);
-  Tab := Page('Test mimo učení'); TestBar := Panel(Self, Tab, alTop, 70);
+  FTestTab := Page('Test mimo učení'); Tab := FTestTab; TestBar := Panel(Self, Tab, alTop, 94);
   FCost := FloatControl(Self, TestBar, 'Náklady [bp]', 10, 6, 2, 0, 500, 0.5, 1);
-  FThreshold := FloatControl(Self, TestBar, 'Práh nad náklady [bp]', 155, 6, 0, 0, 500, 0.5, 1);
+  FThreshold := FloatControl(Self, TestBar, 'Práh navíc [bp]', 155, 6, 0, 0, 1e8, 0.5, 1);
   ButtonAt(Self, TestBar, 'Vyhodnotit test', 300, 24, 130, @TestModel);
   ButtonAt(Self, TestBar, 'Export výsledků…', 440, 24, 140, @ExportReport);
+  ButtonAt(Self, TestBar, 'Najít práh na validaci', 590, 24, 180, @CalibrateThreshold);
+  FThresholdInfo := LabelAt(Self,TestBar,'Práh lze vybrat na prostředních 20 % dat; test zůstává stranou.',10,65);
   P := Panel(Self, Tab, alLeft, 300); FTestInfo := MemoIn(Self, P);
   FTestInfo.Lines.Text := 'Testovací období čeká na zmrazený model.'#13#10#13#10+
     'Náklady v bp zahrnují spread, provizi a skluz za celý obchod.'#13#10#13#10+
@@ -325,7 +339,7 @@ begin
   FEquity := Chart(P, alClient, 'MODEL OVĚŘENÝ MIMO UČENÍ / EQUITY', 'Počáteční kapitál 10 000 / náklady podle nastavení'); FEquity.LegendA := 'equity';
   Tab := Page('Deník'); FLog := MemoIn(Self, Tab); FLog.Color := $211A14; FLog.Font.Color := $C8D6C7;
   FLog.WordWrap := False; FLog.ScrollBars := ssAutoBoth;
-  Tab := Page('Predikce / LIVE');
+  FLiveTab := Page('Predikce / LIVE'); Tab := FLiveTab;
   P := Panel(Self, Tab, alTop, 134);
   FConnectButton := ButtonAt(Self, P, 'Připojit MT5', 8, 6, 112, @ConnectLive);
   FReplayButton := ButtonAt(Self, P, 'Přehrát historii', 126, 6, 128, @Replay);
@@ -348,14 +362,14 @@ begin
   FSeek.Min := 0; FSeek.Max := 1; FSeek.OnChange := @ForecastChanged;
   FSeek.ShowHint := True; FSeek.Hint := 'Okamžik, ke kterému se počítá predikce. Vstup neobsahuje budoucí svíčky.';
   FForecast := TForecastChart.Create(Self); FForecast.Parent := Tab; FForecast.Align := alClient;
-  Tab := Page('Topologie');
+  FTopologyTab := Page('Topologie'); Tab := FTopologyTab;
   FTopologyEditor := TTopologyEditor.Create(Self); FTopologyEditor.Parent := Tab; FTopologyEditor.Align := alClient;
   FTopologyEditor.OnChampionCopied := @ChampionTopologyCopied;
-  FPages.ActivePage := LabTab;
+  FPages.ActivePage := FLabTab;
 end;
 
 procedure TWorkbench.OpenTopology(Sender: TObject);
-begin FPages.ActivePageIndex := 6; FTopologyEditor.SetWindow(FWindow.Value); end;
+begin FPages.ActivePage := FTopologyTab; FTopologyEditor.SetWindow(FWindow.Value); end;
 
 procedure TWorkbench.ChampionTopologyCopied(Sender: TObject);
 begin FWindow.Value := FTopologyEditor.WindowSize; end;
@@ -364,7 +378,7 @@ procedure TWorkbench.ResizePanels(Sender: TObject);
 begin
   if not Assigned(FTopPair) then Exit;
   FMarket.Width := FTopPair.Width div 2; FLoss.Width := FBottomPair.Width div 2;
-  FTopPair.Height := Max(190, (FPages.Height - 185) div 2);
+  FTopPair.Height := Max(Round(190*PixelsPerInch/96), (FPages.Height - Round(185*PixelsPerInch/96)) div 2);
 end;
 
 procedure TWorkbench.Log(const S: string);
@@ -528,7 +542,7 @@ begin
     RefreshForecast(True);
     Log(Format('START seed=%d / populace=%d / workers=%d / generace=%d / η=%s',
       [Config.Seed, Config.Population, Config.Workers, Config.Generations, RealText(Config.Rate)]));
-    FPages.ActivePageIndex := 0;
+    FPages.ActivePage := FLabTab;
   except on E: Exception do ErrorBox(E); end;
 end;
 
@@ -557,16 +571,17 @@ begin
     for J := 0 to 13 do FGrid.Cells[J, 1] := '';
     for J := 0 to 8 do FMiniGrid.Cells[J, 1] := '';
   end;
-  FGrid.ColWidths[1] := 110; FMiniGrid.ColWidths[1] := 110;
-  FGrid.ColWidths[8] := 106; FMiniGrid.ColWidths[8] := 106;
-  FGrid.ColWidths[13] := 460;
+  FGrid.ColWidths[1] := UI(Self,110); FMiniGrid.ColWidths[1] := UI(Self,110);
+  FGrid.ColWidths[8] := UI(Self,106); FMiniGrid.ColWidths[8] := UI(Self,106);
+  FGrid.ColWidths[13] := UI(Self,460);
 end;
 
 procedure TWorkbench.RefreshPreview;
 var A, B, I, N, Step: Integer; X: TVector; Y, P: Double;
 begin
   if not Assigned(FModel) or not Assigned(FData) then Exit;
-  Inc(FModelRevision);
+  Inc(FModelRevision); FCalibrationRevision := -1;
+  FThresholdInfo.Caption := 'Nový model: práh lze vybrat na validační části.';
   FData.Bounds(dsValidation, FModel.Genome.WindowSize, FModel.Horizon, A, B);
   Step := Max(1, (B - A + 1) div 100); I := A; N := 0;
   FPrediction.A := nil; FPrediction.B := nil;
@@ -835,7 +850,7 @@ begin
     if Assigned(FModel) then Log(Format('Šampion #%d %s / validace MSE %.6f / skill %.1f %%',
       [FModel.Genome.ID, KindName(FModel.Genome.Kind), FSnapshot.ChampionMetrics.MSE, FSnapshot.ChampionMetrics.Skill * 100]));
     if FSmoke then begin
-      TestModel(nil);
+      CalibrateThreshold(nil); TestModel(nil);
       OutFile := ExtractFilePath(ParamStr(0)) + 'smoke-results.txt';
       FLog.Lines.Add('SMOKE model=' + BoolToStr(Assigned(FModel), True) + ' rows=' + IntToStr(FRows.Count));
       if Assigned(FDetail) and FDetail.Visible then begin
@@ -886,6 +901,33 @@ begin
   finally Dlg.Free; end;
 end;
 
+function TWorkbench.CalibratedThreshold: Boolean;
+begin
+  Result := Assigned(FModel) and Assigned(FData) and (FCalibrationRevision=FModelRevision) and
+    (FCalibrationSource=FData.Fingerprint) and (Abs(FCalibration.CostBps-FCost.Value)<1e-8) and
+    (Abs(FCalibration.ThresholdBps-FThreshold.Value)<1e-8);
+end;
+
+procedure TWorkbench.CalibrateThreshold(Sender: TObject);
+begin
+  if Busy or not Assigned(FModel) or not Assigned(FData) then begin
+    Log('Výběr prahu potřebuje dokončený experiment nebo načtený model.'); Exit;
+  end;
+  Screen.Cursor := crHourGlass;
+  try
+    try
+      FCalibration := SelectValidationThreshold(FModel,FData,FCost.Value);
+      FThreshold.Value := FCalibration.ThresholdBps;
+      FCalibrationRevision := FModelRevision; FCalibrationSource := FData.Fingerprint;
+      FThresholdInfo.Caption := Format('VALIDACE: práh %.1f bp / %d možností / změna %.2f %% / %d obchodů',
+        [FCalibration.ThresholdBps,FCalibration.Candidates,FCalibration.ValidationNetPercent,FCalibration.Trades]);
+      Log(FThresholdInfo.Caption);
+      Log('Práh vybrán bez testovacích dat. Validace se používá také při výběru sítě.');
+      FPages.ActivePage := FTestTab;
+    except on E: Exception do ErrorBox(E); end;
+  finally Screen.Cursor := crDefault; end;
+end;
+
 procedure TWorkbench.TestModel(Sender: TObject);
 begin
   if Busy then begin Log('Test je dostupný po dokončení nebo zastavení experimentu.'); Exit; end;
@@ -899,13 +941,21 @@ begin
       [FReport.Metrics.MSE, FReport.Metrics.BaselineMSE, FReport.Metrics.Skill * 100,
       FReport.Metrics.DirectionAccuracy * 100, FReport.Metrics.Count, FReport.Trades,
       FReport.NetPercent, FReport.MaxDrawdown, FReport.CostBps, FReport.ThresholdBps]);
+    FTestInfo.Lines.Add('');
+    if CalibratedThreshold then begin
+      FTestInfo.Lines.Add('Práh: pevná volba z VALIDACE.');
+      FTestInfo.Lines.Add('Validace zároveň vybírá síť.');
+    end else begin
+      FTestInfo.Lines.Add('Práh: ruční nastavení.');
+      FTestInfo.Lines.Add('Opakované ladění podle testu ruší jeho nezávislost.');
+    end;
     FTestInfo.Lines.Add(''); FTestInfo.Lines.Add('Bez páky. Vstup na dalším open.');
     FTestInfo.Lines.Add('Pozice se nepřekrývají.');
     FTestInfo.Lines.Add('Baseline: nulový výnos / poslední cena.');
     FTestInfo.Lines.Add(''); FTestInfo.Lines.Add('Zdroj dat: ' + FData.Name);
     if Pos('SYNTHETIC', FData.Name) = 1 then FTestInfo.Lines.Add('SYNTETICKÁ DEMONSTRACE.');
     if FModel.TrainingSource <> FData.Fingerprint then FTestInfo.Lines.Add('Jiný soubor než při učení; oddíly nejsou důkazem nezávislosti vůči původní historii.');
-    FPages.ActivePageIndex := 3;
+    FPages.ActivePage := FTestTab;
     Log(Format('TEST: skill %.2f %% / změna %.2f %% / obchody %d',
       [FReport.Metrics.Skill * 100, FReport.NetPercent, FReport.Trades]));
   except on E: Exception do ErrorBox(E); end;

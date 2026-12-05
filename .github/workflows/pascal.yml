@@ -1,0 +1,43 @@
+name: Pascal build and regression tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-cpu:
+    name: Lazarus ${{ matrix.lazarus }} / Windows CPU
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        lazarus: ['1.6.2', '3.0']
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Lazarus and bundled FPC
+        uses: gcarreno/setup-lazarus@f33ce5608e25f3bf4c80127c45fc5f40a644271f # 3.4.1
+        with:
+          lazarus-version: ${{ matrix.lazarus }}
+          with-cache: false
+      - name: Compile checked CPU tests and desktop application
+        run: |
+          $lazarusRoot = Split-Path -Parent (Get-Command lazbuild).Source
+          ./build.ps1 -LazarusRoot $lazarusRoot -Tests -DebugBuild 2>&1 | Tee-Object -FilePath cpu-build.log
+      - name: Preserve build results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-cpu-lazarus-${{ matrix.lazarus }}
+          path: |
+            cpu-build.log
+            bin/*.exe
+          retention-days: 7

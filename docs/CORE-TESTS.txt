@@ -1,3 +1,5 @@
+NN-Remind 0.9.1 / Win64 release / FPC 3.2.2 / CUDA binary extension 1
+
 BPN gradient max error = 0.0000000000
 Elman RNN gradient max error = 0.0000000001
 GRU gradient max error = 0.0000000000
@@ -9,6 +11,9 @@ Stack 3 gradient max error = 0.0000000000
 Stack 4 gradient max error = 0.0000000000
 Stack 5 gradient max error = 0.0000000000
 Stack 6 gradient max error = 0.0000000001
+Binary checkpoint: 1034753 parameters, 16556609 bytes, save + load 578 ms
 CUDA library version = 20300
 CUDA squared error before=0.13707803 after=0.00001336
-PASS: 169 checks
+GPU binary read: 268805 parameters in 0 ms
+GPU text export: 3609051 bytes in 250 ms
+PASS: 217 checks

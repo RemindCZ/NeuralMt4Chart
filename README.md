@@ -19,7 +19,8 @@ Původní projekt NeuralMt4Chart a jeho koncepce jsou dílem Tomáše Běláka /
 - Živý přísun z MetaTraderu 5 přes místní datový můstek.
 - Historické přepočty modelu, aktuální predikce, přehrávání historie a posuvné vstupní okno.
 - Samostatné plovoucí okno F8 s cílovou cenou, mapou vstupů a minutovou stopou odhadů.
-- Uložení modelu, export výsledků a test mimo učení s náklady.
+- Binární uložení modelu, export výsledků a test mimo učení s náklady.
+- Výběr prahu na validační části a jeho pevné použití na testovacích datech.
 
 ## Spuštění
 
@@ -42,7 +43,7 @@ Otevři `NeuralMT4chart.lpi` v Lazaru a zvol **Build**. Stačí standardní bal�
 
 Výstup je `bin/NeuralMT4chart.exe`. Volitelné GPU rozšíření se sestavuje pomocí `build-lstm.ps1`; vyžaduje CUDA toolkit, Visual Studio C++ a CMake.
 
-Ověřené sestavení: Lazarus 1.6.2 / FPC 3.0.0 pro Win32 a Lazarus 3.0RC1 / FPC 3.2.2 pro Win64. [Protokol ověření](docs/VALIDATION.txt) zahrnuje 138 kontrol CPU/dat/můstku/topologie, 169 s GPU a testy živého přísunu i plovoucího okna.
+Ověřené sestavení: Lazarus 1.6.2 / FPC 3.0.0 pro Win32 a Lazarus 3.0RC1 / FPC 3.2.2 pro Win64. [Protokol ověření](docs/VALIDATION.txt) zahrnuje 163 kontrol CPU/dat/můstku/topologie, 217 s GPU a ověřením binární ABI a testy živého přísunu i plovoucího okna.
 
 ## Význam výsledků
 
@@ -50,11 +51,19 @@ Historická křivka je zpětný přepočet současného modelu, nikoli archiv te
 
 ## Topologie
 
-Na kartě **Topologie** zapni vlastní síť a uprav jednotlivé vrstvy. Přepínač **Genetika smí měnit topologii** je ve výchozím stavu zapnutý. Změněná architektura se inicializuje znovu; kompatibilní jedinci mohou křížit váhy. Výběr stále používá pouze validaci.
+Na kartě **Topologie** zapni vlastní síť a uprav jednotlivé vrstvy. Přepínač **Genetika smí měnit topologii** je ve výchozím stavu zapnutý. Změněná architektura se inicializuje znovu; nezměněný návrh mutace zachová naučené váhy. Kompatibilní jedinci mohou křížit váhy. Výběr stále používá pouze validaci.
 
 Graf přepíná mezi návrhem a skutečným šampiónem. Každý kruh představuje jednu jednotku/buňku, čtverce `h[t−1]` a `c[t−1]` její časové stavy. U GRU/LSTM jeden spoj sdružuje tři/čtyři váhy bran; jejich násobnost je uvedená u vrstvy. Kliknutí zobrazí popis jednotky. Velké sítě automaticky filtrují spoje vybraného uzlu; lze zapnout všechny. Počet parametrů grafu se porovnává se skutečným modelem.
 
 ![Topologie šampióna](docs/preview-topology.jpg)
+
+## Modely a ověření
+
+Formát REMIND-NN-3 ukládá váhy binárně s kontrolním součtem a atomickou náhradou souboru. Načítá i dosavadní formáty 1 a 2. GPU přenos vah používá binární rozšíření přiložené DLL; starší DLL zůstává použitelná přes textovou cestu.
+
+V záložce **Test mimo učení** nejprve použij **Najít práh na validaci**, potom **Vyhodnotit test**. Ruční ladění podle již zobrazeného testu ruší jeho nezávislost. [Přehled úprav a formátu souborů](docs/REVIEW-CHANGES.txt).
+
+GitHub Actions ověřuje CPU sestavení s Lazarem 1.6.2 a 3.0. Lokální GPU sada se spouští `bin/core_tests.exe --gpu --require-binary` z kořene projektu.
 
 ## Zdroje a autorství
 
