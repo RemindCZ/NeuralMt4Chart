@@ -36,11 +36,12 @@ type
     procedure ChangeArchitecture(var G: TGenome; R: TRandomStream);
     procedure Breed;
     procedure PublishEpoch;
+    procedure RefineChampion;
     function ContinueWork: Boolean;
   protected
     procedure Execute; override;
   public
-    constructor Create(AData: TMarketData; const Config: TRunConfig);
+    constructor Create(AData: TMarketData; const Config: TRunConfig; InitialChampion: TNeuralNet = nil);
     destructor Destroy; override;
     procedure RequestStop;
     procedure TogglePause;
@@ -82,11 +83,11 @@ begin
     end;
     if Net.IsGPU then Loss := Net.TrainBatch(BatchX, BatchY, N)
     else if N > 0 then Loss := Loss / N;
-    Metrics := Evaluate(Net, FOwner.FData, dsValidation, 160, FOwner.FCommonWindow);
+    Metrics := Evaluate(Net, FOwner.FData, dsValidation, 0, FOwner.FCommonWindow, @FOwner.ContinueWork);
   except on E: Exception do ErrorText := E.Message; end;
 end;
 
-constructor TPopulation.Create(AData: TMarketData; const Config: TRunConfig);
+constructor TPopulation.Create(AData: TMarketData; const Config: TRunConfig; InitialChampion: TNeuralNet);
 var A, B: Integer;
 begin
   inherited Create(True); FreeOnTerminate := False;
@@ -97,21 +98,30 @@ begin
     (Config.Generations < 1) or (Config.Generations > 200) or
     (Config.EpochsPerGeneration < 1) or (Config.EpochsPerGeneration > 50) or
     (Config.SamplesPerEpoch < 16) or (Config.SamplesPerEpoch > 4096) or
-    (Config.WindowSize < 4) or (Config.WindowSize > 96) or
+    (Config.ChampionPasses < 0) or (Config.ChampionPasses > 100) or
+    ((not Assigned(InitialChampion)) and ((Config.WindowSize < 4) or (Config.WindowSize > 96))) or
     ((not Config.CustomTopology) and ((Config.HiddenSize < 4) or (Config.HiddenSize > 48))) or
-    (Config.Horizon < 1) or (Config.Horizon > 24) or
+    (Config.Horizon < 1) or (Config.Horizon > 256) or
     (Config.Rate <= 0) or (Config.Rate > 0.02) or
     (Config.Mutation < 0) or (Config.Mutation > 1) or
     (Config.Family < 0) or (Config.Family > 5) then
     raise Exception.Create('Invalid experiment settings');
   FCommonWindow := Min(96, Config.WindowSize + 8);
   if not Config.TopologyMutation then FCommonWindow := Config.WindowSize;
-  FData.Bounds(dsValidation, FCommonWindow, Config.Horizon, A, B);
-  FData.Bounds(dsTest, FCommonWindow, Config.Horizon, A, B);
+  if Assigned(InitialChampion) then begin
+    FConfig.Horizon := InitialChampion.Horizon; FCommonWindow := InitialChampion.Genome.WindowSize;
+    FConfig.Generations := 0;
+  end;
+  FData.Bounds(dsValidation, FCommonWindow, FConfig.Horizon, A, B);
+  FData.Bounds(dsTest, FCommonWindow, FConfig.Horizon, A, B);
   FSnapshot.Running := True;
   FSnapshot.TotalJobs := Config.Population * Config.Generations * Config.EpochsPerGeneration;
   FSnapshot.MessageText := 'Preparing population';
-  CreatePopulation;
+  if Assigned(InitialChampion) then begin
+    FChampion := InitialChampion.Clone; FChampion.TrainingSource := FData.Fingerprint;
+    FSnapshot.Champion := FChampion.Genome; FSnapshot.TotalJobs := 0;
+    FSnapshot.MessageText := 'Šampión / příprava úplného tréninku';
+  end else CreatePopulation;
 end;
 
 destructor TPopulation.Destroy;
@@ -316,6 +326,75 @@ begin
   finally R.Free; end;
 end;
 
+procedure TPopulation.RefineChampion;
+var Net, Selected: TNeuralNet; Order: array of Integer; R: TRandomStream;
+  A, B, Pass, I, J, T, Count, At, Width, N: Integer;
+  X, BatchX, BatchY: TVector; Y, Loss, BestRefined: Double; Metrics: TMetrics;
+begin
+  if not Assigned(FChampion) or (FConfig.ChampionPasses = 0) then Exit;
+  Net := FChampion.Clone; R := nil;
+  try
+    SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+    FData.Bounds(dsTrain, Net.Genome.WindowSize, Net.Horizon, A, B);
+    SetLength(Order, B - A + 1); for I := 0 to High(Order) do Order[I] := A + I;
+    R := TRandomStream.Create(Net.Genome.Seed xor $46554C4C);
+    Net.Genome.Rate := Net.Genome.Rate * 0.1;
+    BestRefined := 1e100; Width := Net.Genome.WindowSize * FeatureCount;
+    FLock.Acquire;
+    try
+      FSnapshot.Refining := True; FSnapshot.RefinePasses := FConfig.ChampionPasses;
+      FSnapshot.RefineTotal := Length(Order);
+      FSnapshot.MessageText := 'Šampión / úplný trénink';
+    finally FLock.Release; end;
+    for Pass := 1 to FConfig.ChampionPasses do begin
+      if not ContinueWork then Exit;
+      { Losujeme poradi, nikoli to, jestli se na nektery vzorek vubec dostane. }
+      for I := High(Order) downto 1 do begin
+        J := R.Pick(I + 1); T := Order[I]; Order[I] := Order[J]; Order[J] := T;
+      end;
+      FLock.Acquire;
+      try FSnapshot.RefinePass := Pass; FSnapshot.RefineSamples := 0;
+      finally FLock.Release; end;
+      At := 0; Loss := 0;
+      while At < Length(Order) do begin
+        if not ContinueWork then Exit;
+        Count := Min(Net.BatchCapacity, Length(Order) - At);
+        SetLength(BatchX, Count * Width); SetLength(BatchY, Count);
+        for J := 0 to Count - 1 do begin
+          if not ContinueWork then Exit;
+          FData.Sample(Order[At + J], Net.Genome.WindowSize, Net.Horizon,
+            Net.PriceScale, Net.VolumeScale, X, Y);
+          if Net.IsGPU then begin
+            Move(X[0], BatchX[J * Width], Width * SizeOf(Double)); BatchY[J] := Y;
+          end else Loss := Loss + Net.Train(X, Y);
+        end;
+        if Net.IsGPU then Loss := Loss + Net.TrainBatch(BatchX, BatchY, Count) * Count;
+        Inc(At, Count);
+        FLock.Acquire;
+        try FSnapshot.RefineSamples := At; finally FLock.Release; end;
+      end;
+      Metrics := Evaluate(Net, FData, dsValidation, 0, FCommonWindow, @ContinueWork);
+      if not ContinueWork then Exit;
+      Net.FullTrainingPasses := Pass; Net.FullTrainingSamples := Length(Order);
+      Selected := nil;
+      if Metrics.MSE < BestRefined then begin Selected := Net.Clone; BestRefined := Metrics.MSE; end;
+      FLock.Acquire;
+      try
+        N := Length(FSnapshot.LossHistory);
+        SetLength(FSnapshot.LossHistory, N + 1); SetLength(FSnapshot.ValidationHistory, N + 1);
+        FSnapshot.LossHistory[N] := Loss / Length(Order); FSnapshot.ValidationHistory[N] := Metrics.MSE;
+        if Assigned(Selected) then begin
+          FChampion.Free; FChampion := Selected; FBest := Metrics.MSE;
+          FSnapshot.Champion := FChampion.Genome; FSnapshot.ChampionMetrics := Metrics;
+        end;
+      finally FLock.Release; end;
+    end;
+  finally
+    R.Free; Net.Free;
+    FLock.Acquire; try FSnapshot.Refining := False; finally FLock.Release; end;
+  end;
+end;
+
 procedure TPopulation.Execute;
 var Workers: array of TTrainWorker; Gen, Epoch, Offset, I, Count: Integer;
   Failure: string;
@@ -366,6 +445,7 @@ begin
       if not ContinueWork then Break;
       if Gen < FConfig.Generations then Breed;
     end;
+    if ContinueWork then RefineChampion;
   except on E: Exception do begin
     FLock.Acquire;
     try FSnapshot.ErrorText := E.Message; finally FLock.Release; end;

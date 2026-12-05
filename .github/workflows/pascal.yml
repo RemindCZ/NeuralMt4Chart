@@ -29,6 +29,8 @@ jobs:
         run: |
           $lazarusRoot = Split-Path -Parent (Get-Command lazbuild).Source
           ./build.ps1 -LazarusRoot $lazarusRoot -Tests -DebugBuild 2>&1 | Tee-Object -FilePath cpu-build.log
+      - name: Verify exported MT5 inference against Pascal
+        run: python tests/mt5_parity.py bin/test-data build/mt5-parity
       - name: Preserve build results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

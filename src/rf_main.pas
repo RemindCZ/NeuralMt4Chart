@@ -7,7 +7,7 @@ interface
 uses Classes, SysUtils, Math, IniFiles, Forms, Controls, Graphics, Dialogs,
   StdCtrls, ExtCtrls, ComCtrls, Grids, Spin, Menus, LCLType, rf_types, rf_data,
   rf_network, rf_population, rf_analysis, rf_charts, rf_stream, rf_focus,
-  rf_topology_view, rf_topology_editor, rf_preferences, rf_ui;
+  rf_topology_view, rf_topology_editor, rf_preferences, rf_ui, rf_projection, rf_mt5;
 
 type
   TWorkbench = class(TForm)
@@ -34,6 +34,8 @@ type
     FProgress: TProgressBar;
     FStatus: TStatusBar;
     FFamily: TComboBox;
+    FProjectionMode: TComboBox;
+    FChampionPasses, FMAPeriod: TSpinEdit;
     FPopulation, FWorkers, FGenerations, FEpochs, FSamples, FWindow, FHidden,
       FHorizon, FSeed, FDataOffset: TSpinEdit;
     FRate, FMutation, FCost, FThreshold: TFloatSpinEdit;
@@ -76,6 +78,7 @@ type
     procedure OpenData(Sender: TObject);
     procedure DemoData(Sender: TObject);
     procedure StartRun(Sender: TObject);
+    procedure RefineModel(Sender: TObject);
     procedure PauseRun(Sender: TObject);
     procedure StopRun(Sender: TObject);
     procedure SaveModel(Sender: TObject);
@@ -86,6 +89,7 @@ type
     procedure ExportReport(Sender: TObject);
     procedure ExportScores(Sender: TObject);
     procedure ExportLog(Sender: TObject);
+    procedure ExportIndicator(Sender: TObject);
     procedure About(Sender: TObject);
     procedure ExitApp(Sender: TObject);
     procedure Closing(Sender: TObject; var CanClose: Boolean);
@@ -180,6 +184,10 @@ begin
   if CommandValue('ui-scale') <> '' then TargetPPI := Round(96*StrToInt(CommandValue('ui-scale'))/100);
   ScaleDesktopForm(Self,Max(96,Min(288,TargetPPI)));
   Preferences(False); DemoData(nil);
+  FileName := LowerCase(CommandValue('projection'));
+  if FileName = 'sma' then FProjectionMode.ItemIndex := 1;
+  if FileName = 'ema' then FProjectionMode.ItemIndex := 2;
+  if CommandValue('ma-period') <> '' then FMAPeriod.Value := StrToInt(CommandValue('ma-period'));
   FileName := CommandValue('data');
   if FileName <> '' then begin
     D := TMarketData.Create;
@@ -198,6 +206,7 @@ begin
   FTimer := TTimer.Create(Self); FTimer.Interval := 250; FTimer.OnTimer := @Tick;
   FTimer.Enabled := True;
   FOpenDetailPending := FindCmdLineSwitch('prediction-window') or FindCmdLineSwitch('-prediction-window');
+  if FOpenDetailPending then FPages.ActivePage := FLiveTab;
   Log('NN-Remind připraven. BPN / RNN / GRU v Pascalu; LSTM přes RemindCZ CUDA DLL.');
 end;
 
@@ -236,6 +245,7 @@ begin
   MenuItem('Otevřít CSV / HST…', @OpenData); MenuItem('Syntetická demonstrace', @DemoData);
   MenuItem('Uložit síť…', @SaveModel); MenuItem('Načíst síť…', @LoadModel); MenuItem('Konec', @ExitApp);
   Root := TMenuItem.Create(Self); Root.Caption := '&Experiment'; MenuBar.Items.Add(Root);
+  MenuItem('Dotrénovat aktuálního šampióna…', @RefineModel);
   MenuItem('Spustit populaci', @StartRun); MenuItem('Pozastavit / pokračovat', @PauseRun);
   MenuItem('Zastavit', @StopRun); MenuItem('Vyhodnotit testovací období', @TestModel);
   Root := TMenuItem.Create(Self); Root.Caption := '&Zobrazení'; MenuBar.Items.Add(Root);
@@ -245,6 +255,7 @@ begin
   Root := TMenuItem.Create(Self); Root.Caption := '&Export'; MenuBar.Items.Add(Root);
   MenuItem('Výsledky testu (CSV)…', @ExportReport); MenuItem('Populace (CSV)…', @ExportScores);
   MenuItem('Deník experimentu…', @ExportLog);
+  MenuItem('Predikční indikátor MT5…', @ExportIndicator);
   Root := TMenuItem.Create(Self); Root.Caption := '&Nápověda'; MenuBar.Items.Add(Root);
   MenuItem('O programu / metodika', @About);
   Header := Panel(Self, Self, alTop, 60); Header.Color := $302A22;
@@ -272,7 +283,7 @@ begin
   LeftSide := Panel(Self, Self, alLeft, 288);
   Scroll := TScrollBox.Create(Self); Scroll.Parent := LeftSide; Scroll.Align := alClient;
   Scroll.HorzScrollBar.Visible := False; Scroll.BorderStyle := bsNone;
-  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 6, 270, 500);
+  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 6, 270, 554);
   Group.Caption := '  Genetická populace  ';
   LabelAt(Self, Group, 'Rodina neuronových sítí', 9, 21);
   FFamily := TComboBox.Create(Self); FFamily.Parent := Group;
@@ -286,16 +297,18 @@ begin
   FEpochs := IntControl(Self, Group, 'Epoch / generaci', 140, 126, Cfg.EpochsPerGeneration, 1, 50);
   FWindow := IntControl(Self, Group, 'Historie [svíčky]', 9, 178, Cfg.WindowSize, 4, 96);
   FHidden := IntControl(Self, Group, 'Skryté neurony', 140, 178, Cfg.HiddenSize, 4, 48);
-  FHorizon := IntControl(Self, Group, 'Horizont [svíčky]', 9, 230, Cfg.Horizon, 1, 24);
+  FHorizon := IntControl(Self, Group, 'Horizont [svíčky]', 9, 230, Cfg.Horizon, 1, 256);
   FSamples := IntControl(Self, Group, 'Vzorků / epochu', 140, 230, Cfg.SamplesPerEpoch, 16, 4096);
   FRate := FloatControl(Self, Group, 'Rychlost učení η', 9, 282, Cfg.Rate, 0.00005, 0.02, 0.0005, 5);
   FMutation := FloatControl(Self, Group, 'Mutace [0–1]', 140, 282, Cfg.Mutation, 0, 1, 0.01, 2);
   FSeed := IntControl(Self, Group, 'Seed experimentu', 9, 334, Cfg.Seed, 1, 100000000);
   L := LabelAt(Self, Group, 'Elitismus: 25 %'#10'Křížení + mutace'#10'Gradient clip: 5', 140, 347); L.Font.Size := 8;
-  ButtonAt(Self, Group, 'Topologie / vrstvy / genetika…', 9, 411, 250, @OpenTopology);
-  L := LabelAt(Self, Group, 'Výběr podle VALIDACE.'#10'Testovací část se nepoužívá k evoluci.', 9, 450);
+  FChampionPasses := IntControl(Self, Group, 'Plné průchody šampióna', 9, 391, Cfg.ChampionPasses, 1, 100);
+  L := LabelAt(Self, Group, 'Všechny vzorky'#10'v každém průchodu.', 140, 409); L.Font.Size := 8;
+  ButtonAt(Self, Group, 'Topologie / vrstvy / genetika…', 9, 465, 250, @OpenTopology);
+  L := LabelAt(Self, Group, 'Výběr na CELÉ VALIDACI.'#10'Závěrečný test zůstává mimo učení.', 9, 504);
   L.Font.Size := 8;
-  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 518, 270, 192);
+  Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 572, 270, 192);
   Group.Caption := '  Datový soubor / 60 : 20 : 20  '; FDataInfo := MemoIn(Self, Group);
   FDataInfo.Font.Size := 8; FDataInfo.BorderStyle := bsNone;
   FPages := TPageControl.Create(Self); FPages.Parent := Self; FPages.Align := alClient;
@@ -340,7 +353,7 @@ begin
   Tab := Page('Deník'); FLog := MemoIn(Self, Tab); FLog.Color := $211A14; FLog.Font.Color := $C8D6C7;
   FLog.WordWrap := False; FLog.ScrollBars := ssAutoBoth;
   FLiveTab := Page('Predikce / LIVE'); Tab := FLiveTab;
-  P := Panel(Self, Tab, alTop, 134);
+  P := Panel(Self, Tab, alTop, 192);
   FConnectButton := ButtonAt(Self, P, 'Připojit MT5', 8, 6, 112, @ConnectLive);
   FReplayButton := ButtonAt(Self, P, 'Přehrát historii', 126, 6, 128, @Replay);
   ButtonAt(Self, P, 'Historie MT5 → učení', 260, 6, 170, @ImportLiveHistory);
@@ -357,6 +370,15 @@ begin
   FLiveStatus := LabelAt(Self, P, 'HISTORIE / ruční posuv nebo přehrávání', 10, 77);
   FLiveStatus.Font.Style := [fsBold];
   FForecastInfo := LabelAt(Self, P, 'Nejprve vytrénuj nebo načti model.', 10, 102);
+  LabelAt(Self, P, 'Zobrazení predikce', 10, 132);
+  FProjectionMode := TComboBox.Create(Self); FProjectionMode.Parent := P;
+  FProjectionMode.SetBounds(10, 151, 185, 26); FProjectionMode.Style := csDropDownList;
+  FProjectionMode.Items.Add('Cenový cíl'); FProjectionMode.Items.Add('MA / SMA'); FProjectionMode.Items.Add('MA / EMA');
+  FProjectionMode.ItemIndex := 0; FProjectionMode.OnChange := @ForecastChanged;
+  FMAPeriod := IntControl(Self, P, 'Perioda MA', 210, 132, 20, 1, 5000);
+  FMAPeriod.OnChange := @ForecastChanged;
+  ButtonAt(Self, P, 'Export indikátoru MT5…', 350, 150, 190, @ExportIndicator);
+  LabelAt(Self, P, 'MA z cenové projekce / plynulá křivka', 560, 157);
   P2 := Panel(Self, Tab, alBottom, 55);
   FSeek := TTrackBar.Create(Self); FSeek.Parent := P2; FSeek.Align := alClient;
   FSeek.Min := 0; FSeek.Max := 1; FSeek.OnChange := @ForecastChanged;
@@ -398,6 +420,21 @@ begin
   if Assigned(FRun) then Result := FRun.Snapshot.Running;
 end;
 
+procedure TWorkbench.RefineModel(Sender: TObject);
+var Config: TRunConfig;
+begin
+  if Busy or not Assigned(FData) or not Assigned(FModel) then begin
+    Log('Dotrénování vyžaduje načtený model, data a dokončený předchozí běh.'); Exit;
+  end;
+  try
+    Config := ReadConfig; Config.WindowSize := FModel.Genome.WindowSize; Config.Horizon := FModel.Horizon;
+    FreeAndNil(FRun); FLastHistory := -1; FDoneLogged := False;
+    FRun := TPopulation.Create(FData, Config, FModel); FRun.Start;
+    Log(Format('Úplné dotrénování šampióna #%d: %d průchodů tréninkovou částí. Výběr na celé validaci.',
+      [FModel.Genome.ID, Config.ChampionPasses]));
+  except on E: Exception do ErrorBox(E); end;
+end;
+
 function TWorkbench.ReadConfig: TRunConfig;
 begin
   Result := DefaultRunConfig;
@@ -405,6 +442,7 @@ begin
   Result.Generations := FGenerations.Value; Result.EpochsPerGeneration := FEpochs.Value;
   Result.SamplesPerEpoch := FSamples.Value; Result.WindowSize := FWindow.Value;
   Result.HiddenSize := FHidden.Value; Result.Horizon := FHorizon.Value;
+  Result.ChampionPasses := FChampionPasses.Value;
   Result.Seed := FSeed.Value; Result.Rate := FRate.Value; Result.Mutation := FMutation.Value;
   Result.Family := FFamily.ItemIndex;
   FTopologyEditor.WriteConfig(Result);
@@ -433,15 +471,18 @@ begin
     IntValue('Generations', FGenerations); IntValue('Epochs', FEpochs);
     IntValue('Samples', FSamples); IntValue('Window', FWindow); IntValue('Hidden', FHidden);
     IntValue('Horizon', FHorizon); IntValue('Seed', FSeed);
+    IntValue('ChampionPasses', FChampionPasses); IntValue('MAPeriod', FMAPeriod);
     FTopologyEditor.Preferences(F, SaveIt);
     FTopologyEditor.SetWindow(FWindow.Value);
     if SaveIt then begin
       F.WriteInteger('Experiment', 'Family', FFamily.ItemIndex);
+      F.WriteInteger('Live', 'ProjectionMode', FProjectionMode.ItemIndex);
       F.WriteString('Experiment', 'Rate', RealText(FRate.Value));
       F.WriteString('Experiment', 'Mutation', RealText(FMutation.Value));
       F.WriteString('Live', 'Folder', FBridgePath.Text);
     end else begin
       FFamily.ItemIndex := Max(0, Min(5, F.ReadInteger('Experiment', 'Family', 0)));
+      FProjectionMode.ItemIndex := Max(0, Min(2, F.ReadInteger('Live', 'ProjectionMode', 0)));
       try FRate.Value := ReadReal(F.ReadString('Experiment', 'Rate', '0.003')); except FRate.Value := 0.003; end;
       try FMutation.Value := ReadReal(F.ReadString('Experiment', 'Mutation', '0.12')); except FMutation.Value := 0.12; end;
       FBridgePath.Text := F.ReadString('Live', 'Folder', FBridge.Folder);
@@ -603,6 +644,8 @@ begin
   P := FModel.Predict(X) * FModel.PriceScale;
   FModelInfo.Lines.Add(''); FModelInfo.Lines.Add('Poslední predikce: ' + FormatFloat('0.00', P * 10000) + ' bp');
   FModelInfo.Lines.Add('Odhad ceny: ' + FormatFloat('0.00000', FData.Bars[High(FData.Bars)].Close * Exp(Clamp(P, -20, 20))));
+  FModelInfo.Lines.Add(Format('Úplný trénink: %d průchodů × %d vzorků',
+    [FModel.FullTrainingPasses, FModel.FullTrainingSamples]));
   FPrediction.Invalidate; FTopology.Invalidate; FWeights.Invalidate;
   RefreshForecast(True);
 end;
@@ -610,12 +653,14 @@ end;
 procedure TWorkbench.RefreshForecast(RecalculateHistory: Boolean);
 var D: TMarketData; I, Origin, Last, First: Integer; X: TVector;
   Y, P: Double; Started, CalculationMS: QWord; SourceText: string;
+  Mode: TProjectionMode; Curve: TVector; BaseMA: Double;
 begin
   if not Assigned(FForecast) then Exit;
   CalculationMS := 0;
   D := FData;
   if FLiveEnabled and Assigned(FLiveData) then D := FLiveData;
   FForecast.Market := D; FForecast.HasForecast := False;
+  FForecast.FutureCurve := nil; FForecast.Average := nil;
   if not Assigned(D) or (Length(D.Bars) = 0) then begin PublishDetail(0); Exit; end;
   Last := High(D.Bars);
   if FLiveEnabled and Assigned(FLiveData) and not FCurrentBar.Checked then Last := FClosedCount - 1;
@@ -629,6 +674,12 @@ begin
   if FLiveEnabled and not Assigned(FLiveData) then SourceText := 'ČEKÁM NA MT5 / ZOBRAZENA LOKÁLNÍ HISTORIE';
   FForecast.CaptionText := SourceText + '   /   ' + D.Name;
   FForecast.DetailText := 'Modrá: zpětný přepočet současným modelem. Žlutá: odhad od kurzoru do budoucna.';
+  Mode := TProjectionMode(FProjectionMode.ItemIndex);
+  if Mode <> pmPrice then begin
+    FForecast.Average := MovingAverage(D.Bars, Origin, FMAPeriod.Value, Mode);
+    FForecast.DetailText := ProjectionName(Mode, FMAPeriod.Value) +
+      ' / zelená: skutečná MA / žlutá: MA z log-lineární cenové projekce / hladká interpolace';
+  end;
   FForecastInfo.Caption := 'Nejprve vytrénuj nebo načti model. Kurzorem lze procházet stará data.';
   if Assigned(FModel) then begin
     FForecast.WindowLength := FModel.Genome.WindowSize; FForecast.Horizon := FModel.Horizon;
@@ -639,7 +690,9 @@ begin
       for I := First to Origin - FModel.Horizon do begin
         D.Sample(I, FModel.Genome.WindowSize, FModel.Horizon, FModel.PriceScale, FModel.VolumeScale, X, Y);
         P := FModel.Predict(X) * FModel.PriceScale;
-        FForecast.Historical[I + FModel.Horizon] := D.Bars[I].Close * Exp(Clamp(P, -20, 20));
+        BaseMA := 0; if I < Length(FForecast.Average) then BaseMA := FForecast.Average[I];
+        Curve := ProjectCurve(D.Bars, I, FModel.Horizon, FMAPeriod.Value, Mode, P, BaseMA);
+        if Length(Curve) > 0 then FForecast.Historical[I + FModel.Horizon] := Curve[High(Curve)];
       end;
     end;
     if Origin >= FModel.Genome.WindowSize then begin
@@ -648,11 +701,18 @@ begin
       FForecast.Inputs := Copy(X, 0, Length(X));
       P := FModel.Predict(X) * FModel.PriceScale;
       FForecast.ForecastPrice := D.Bars[Origin].Close * Exp(Clamp(P, -20, 20));
-      FForecast.HasForecast := True;
+      BaseMA := 0; if Origin < Length(FForecast.Average) then BaseMA := FForecast.Average[Origin];
+      Curve := ProjectCurve(D.Bars, Origin, FModel.Horizon, FMAPeriod.Value, Mode, P, BaseMA);
+      FForecast.HasForecast := Length(Curve) > 0;
+      if FForecast.HasForecast then begin
+        FForecast.FutureCurve := SmoothCurve(Curve);
+        FForecast.ForecastPrice := Curve[High(Curve)];
+      end;
       CalculationMS := GetTickCount64 - Started;
-      FForecastInfo.Caption := Format('%s #%d / %s → +%d sv. / cena %.5f / %.2f bp / %d ms',
+      FForecastInfo.Caption := ProjectionName(Mode, FMAPeriod.Value) + ' / ' + Format('%s #%d / %s → +%d sv. / hodnota %.5f / NN %.2f bp / %d ms',
         [KindName(FModel.Genome.Kind), FModel.Genome.ID, FormatDateTime('dd.mm.yy hh:nn:ss', D.Bars[Origin].Time),
         FModel.Horizon, FForecast.ForecastPrice, P * 10000, CalculationMS]);
+      if not FForecast.HasForecast then FForecastInfo.Caption := 'Pro zvolenou periodu MA není dost historie před kurzorem.';
       if FLiveEnabled and FCurrentBar.Checked and (Origin >= FClosedCount) then
         FForecastInfo.Caption := FForecastInfo.Caption + ' / PRŮBĚŽNÉ';
       if Pos('SYNTHETIC', FModel.TrainingSource) = 1 then
@@ -679,6 +739,7 @@ begin
     { Oddelene pole: dalsi tick smi zmenit posledni svicku, ne rozkresleny snimek. }
     Frame.Bars := Copy(D.Bars, First, Origin - First + 1);
     Frame.Historical := Copy(FForecast.Historical, First, Origin - First + 1);
+    Frame.Average := Copy(FForecast.Average, First, Origin - First + 1);
     Frame.Price := D.Bars[Origin].Close; Frame.OriginTime := D.Bars[Origin].Time;
     Frame.Symbol := D.Name; Frame.PeriodName := 'HISTORIE';
     if Length(Frame.Symbol) > 33 then Frame.Symbol := Copy(Frame.Symbol, 1, 30) + '...';
@@ -697,11 +758,14 @@ begin
     end;
   end;
   Frame.ModelName := 'model není načten';
+  Frame.ProjectionTitle := ProjectionName(TProjectionMode(FProjectionMode.ItemIndex), FMAPeriod.Value);
+  Frame.FutureCurve := Copy(FForecast.FutureCurve, 0, Length(FForecast.FutureCurve));
   if Assigned(FModel) then begin
     Frame.ModelName := KindName(FModel.Genome.Kind) + ' #' + IntToStr(FModel.Genome.ID) +
       ' / ' + IntToStr(HiddenNeuronCount(FModel.Genome)) + ' jednotek';
     Frame.ModelKey := Frame.ModelName + '/' + IntToStr(FModel.Genome.Generation) + '/' +
       IntToStr(FModel.Genome.Seed) + '/' + IntToStr(FModelRevision) + '/' + FModel.TrainingSource;
+    Frame.ModelKey := Frame.ModelKey + '/' + Frame.ProjectionTitle;
     Frame.WindowSize := FModel.Genome.WindowSize; Frame.Horizon := FModel.Horizon;
     Frame.Synthetic := Pos('SYNTHETIC', FModel.TrainingSource) = 1;
   end;
@@ -710,6 +774,8 @@ begin
     Frame.Inputs := Copy(FForecast.Inputs, 0, Length(FForecast.Inputs));
     Frame.Forecast := FForecast.ForecastPrice;
     Frame.ReturnBP := Ln(Frame.Forecast / Frame.Price) * 10000;
+    if (Length(Frame.Average) > 0) and (Length(Frame.FutureCurve) > 0) then
+      Frame.ReturnBP := Ln(Frame.Forecast / Frame.FutureCurve[0]) * 10000;
   end;
   Frame.CalculationMS := CalculationMS;
   FDetail.SetFrame(Frame);
@@ -820,7 +886,7 @@ begin
     FSmokeStarted := True; FPopulation.Value := 4; FWorkers.Value := 2;
     FGenerations.Value := 2; FEpochs.Value := 2; FSamples.Value := 32;
     FTopologyEditor.ConfigureSmoke(FindCmdLineSwitch('gpu-topology') or FindCmdLineSwitch('-gpu-topology'));
-    FWindow.Value := 8; FHidden.Value := 4; StartRun(nil);
+    FWindow.Value := 8; FHidden.Value := 4; FChampionPasses.Value := 1; StartRun(nil);
   end;
   FStartButton.Enabled := not Busy; FPauseButton.Enabled := Busy; FStopButton.Enabled := Busy;
   FFamily.Parent.Enabled := not Busy;
@@ -838,6 +904,11 @@ begin
   FProgress.Max := Max(1, FSnapshot.TotalJobs); FProgress.Position := FSnapshot.CompletedJobs;
   FStatus.SimpleText := Format('%s  |  generace %d  |  epochy %d/%d  |  validační skill %.1f %%',
     [FSnapshot.MessageText, FSnapshot.Generation, FSnapshot.CompletedJobs, FSnapshot.TotalJobs, FSnapshot.ChampionMetrics.Skill * 100]);
+  if FSnapshot.Refining then begin
+    FProgress.Max := Max(1, FSnapshot.RefineTotal); FProgress.Position := FSnapshot.RefineSamples;
+    FStatus.SimpleText := Format('Šampión / plný průchod %d/%d / vzorky %d/%d / validace %d vzorků',
+      [FSnapshot.RefinePass, FSnapshot.RefinePasses, FSnapshot.RefineSamples, FSnapshot.RefineTotal, FSnapshot.ChampionMetrics.Count]);
+  end;
   if Length(FSnapshot.LossHistory) <> FLastHistory then begin
     FLastHistory := Length(FSnapshot.LossHistory);
     FLoss.A := FSnapshot.LossHistory; FLoss.B := FSnapshot.ValidationHistory; FLoss.Invalidate;
@@ -960,6 +1031,23 @@ begin
       [FReport.Metrics.Skill * 100, FReport.NetPercent, FReport.Trades]));
   except on E: Exception do ErrorBox(E); end;
   Screen.Cursor := crDefault;
+end;
+
+procedure TWorkbench.ExportIndicator(Sender: TObject);
+var Dlg: TSaveDialog;
+begin
+  if not Assigned(FModel) then begin Log('Nejprve vytrénuj nebo načti šampióna.'); Exit; end;
+  Dlg := TSaveDialog.Create(Self);
+  try
+    Dlg.Filter := 'MetaTrader 5 indikátor (*.mq5)|*.mq5'; Dlg.DefaultExt := 'mq5';
+    Dlg.FileName := Format('NeuralMt4Chart_Champion_%d.mq5', [FModel.Genome.ID]);
+    Dlg.Options := Dlg.Options + [ofOverwritePrompt];
+    if Dlg.Execute then begin
+      ExportMT5(FModel, Dlg.FileName, TProjectionMode(FProjectionMode.ItemIndex), FMAPeriod.Value);
+      Log('Indikátor MT5 uložen: ' + Dlg.FileName + ' / vložená topologie a váhy; kompilace F7 v MetaEditoru.');
+    end;
+  except on E: Exception do ErrorBox(E); end;
+  Dlg.Free;
 end;
 
 procedure TWorkbench.ExportReport(Sender: TObject);

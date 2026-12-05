@@ -21,6 +21,10 @@ Původní projekt NeuralMt4Chart a jeho koncepce jsou dílem Tomáše Běláka /
 - Samostatné plovoucí okno F8 s cílovou cenou, mapou vstupů a minutovou stopou odhadů.
 - Binární uložení modelu, export výsledků a test mimo učení s náklady.
 - Výběr prahu na validační části a jeho pevné použití na testovacích datech.
+- Výběr na celé validaci a závěrečné dotrénování šampióna přes všechny tréninkové vzorky; 1–100 úplných průchodů.
+- Samostatné dotrénování načteného šampióna bez nové populace.
+- Plynulá budoucí projekce SMA/EMA, nastavitelná perioda a horizont 1–256 svíček.
+- Export samostatného indikátoru MT5 s vloženou topologií a vahami, včetně modelů trénovaných na GPU.
 
 ## Spuštění
 
@@ -43,11 +47,25 @@ Otevři `NeuralMT4chart.lpi` v Lazaru a zvol **Build**. Stačí standardní bal�
 
 Výstup je `bin/NeuralMT4chart.exe`. Volitelné GPU rozšíření se sestavuje pomocí `build-lstm.ps1`; vyžaduje CUDA toolkit, Visual Studio C++ a CMake.
 
-Ověřené sestavení: Lazarus 1.6.2 / FPC 3.0.0 pro Win32 a Lazarus 3.0RC1 / FPC 3.2.2 pro Win64. [Protokol ověření](docs/VALIDATION.txt) zahrnuje 163 kontrol CPU/dat/můstku/topologie, 217 s GPU a ověřením binární ABI a testy živého přísunu i plovoucího okna.
+Ověřené toolchainy: Lazarus 1.6.2 / FPC 3.0.0 pro Win32 a Lazarus 3.0RC1 / FPC 3.2.2 pro Win64. [Protokol ověření](docs/VALIDATION.txt) popisuje kontroly CPU, GPU, dat, přenosu modelů do MT5 i plovoucího okna.
 
 ## Význam výsledků
 
 Historická křivka je zpětný přepočet současného modelu, nikoli archiv tehdejších předpovědí. Model odhaduje jeden cílový výnos/close. Krátký přiložený test skutečných dat ověřuje funkčnost integrace; nepřekonal cenovou baseline. Metodika a omezení jsou popsány v [návodu](docs/README.txt).
+
+## Šampión, budoucí MA a MT5
+
+Nastav **Plné průchody šampióna**. Po evoluci se vítězná topologie učí nad každým použitelným oknem tréninkového oddílu, v promíchaném pořadí bez vynechání či opakování uvnitř průchodu. Z dokončených průchodů se ponechá model s nejnižší MSE na celé validaci. Testovací oddíl do učení ani výběru nevstupuje. Pro již načtenou síť použij **Experiment → Dotrénovat aktuálního šampióna**. Data zůstávají v paměti, dávky jsou omezené; velikost historie omezuje dostupná RAM, nikoli nastavení Vzorků/epochu.
+
+V **Predikce / LIVE** přepni **Cenový cíl / MA SMA / MA EMA** a nastav periodu. Zelená ukazuje skutečnou MA; žlutá její budoucí projekci. Síť nadále odhaduje cenu na konci horizontu. Mezi dnešním close a tímto bodem je log-lineární cenový scénář, z něhož se počítá MA spolu se skutečnými historickými cenami. Hladká kubická interpolace prochází těmito body bez překmitů. Nejde o samostatně naučený vícebodový výstup MA ani interval spolehlivosti. Stejná křivka je v okně F8.
+
+**Export → Predikční indikátor MT5** vytvoří jeden `.mq5` soubor s aktuálním zmrazeným modelem a výpočtem SMA/EMA. Zkopíruj jej do `MQL5/Indicators`, otevři v MetaEditoru a stiskni F7. Vzniklý `.ex5` přidej do grafu odpovídajícího trhu a periody. Indikátor nepotřebuje Lazarus, bridge ani GPU DLL; předpovídání běží v MQL5 na CPU. Podporuje i uložené GPU váhy včetně jejich odlišných konvencí bran. U rozpoznaného názvu dat kontroluje symbol a timeframe. Pro brokerský suffix uprav `TrainedSymbol`; změna trhu vyžaduje výslovné `AllowDifferentMarket`.
+
+`IncludeCurrentBar` zapíná průběžný přepočet vznikající svíčky. Vypnutá volba drží poslední uzavřenou svíčku. Historická modrá linka je přepočet současným modelem; budoucí žlutá křivka se mění s novým vstupem. `Instance` musí být odlišné pro více kopií indikátoru v jednom grafu. Časy budoucích bodů jsou odvozené z periody grafu a nepředpovídají uzavírky trhu. Indikátor neodesílá obchodní příkazy. Mechanika přepočtu: [MQL5 OnCalculate](https://www.mql5.com/en/docs/event_handlers/oncalculate).
+
+Výchozí objem je `TICKVOL`. `UseRealVolume` zapni pro model trénovaný na reálném objemu.
+
+![Projekce EMA ve plovoucím detailu](docs/preview-ma.png)
 
 ## Topologie
 

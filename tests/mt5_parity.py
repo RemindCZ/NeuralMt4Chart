@@ -1,0 +1,73 @@
+"""Compile the exported MQL inference body as C++ and compare Pascal fixtures.
+
+Usage: python tests/mt5_parity.py bin/<test-build>/test-data build/mt5-parity
+Requires CMake and a C++ compiler. Only array syntax/API adapters are substituted;
+the inference, gate equations, indexing and MA interpolation body are unchanged.
+Compile the full .mq5 separately with MetaEditor to verify the MQL integration.
+"""
+from pathlib import Path
+import csv
+import re
+import subprocess
+import sys
+
+fixtures, output = map(lambda s: Path(s).resolve(), sys.argv[1:3])
+output.mkdir(parents=True, exist_ok=True)
+header = r'''
+#include <vector>
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+double MathMax(double a,double b){return std::max(a,b);}
+double MathMin(double a,double b){return std::min(a,b);}
+double MathExp(double a){return std::exp(a);}
+template<class T> void ArrayResize(std::vector<T>&a,int n){a.resize(n);}
+template<class T> void ArrayInitialize(std::vector<T>&a,T v){std::fill(a.begin(),a.end(),v);}
+template<class T> void ArrayCopy(std::vector<T>&a,const std::vector<T>&b){a=b;}
+template<class T> int ArraySize(const std::vector<T>&a){return (int)a.size();}
+int checks=0;
+'''
+parts, calls = [header], []
+for path in sorted(fixtures.glob('portable-*.mqh')):
+    number = path.stem.split('-')[1]
+    source = path.read_text(encoding='utf-8-sig')
+    macros = re.findall(r'^#define (\w+)', source, re.M)
+    gpu = '#define NNGPU true' in source
+    source = re.sub(r'const double &(\w+)\[\]', r'const std::vector<double> &\1', source)
+    source = re.sub(r'double &(\w+)\[\]', r'std::vector<double> &\1', source)
+    source = re.sub(r'\b(int|double) ((?:\w+\[\](?:=\{[^}]*\})?,?\s*)+);',
+                    lambda m: 'std::vector<'+m[1]+'> '+m[2].replace('[]','')+';', source)
+    # NNWeights is the only multi-line initialized array.
+    source = source.replace('double NNWeights[]={','std::vector<double> NNWeights={')
+    source = source.replace(',prices[];', '; std::vector<double> prices;')
+    body = [f'namespace case{number} {{\n', source, '\nvoid test(){ double error=0;\n']
+    with path.with_suffix('.csv').open(encoding='utf-8-sig') as f:
+        rows = list(csv.reader(f, delimiter=';'))
+    for row in rows:
+        expected, *inputs = row
+        body.append('{ std::vector<double> x={' + ','.join(inputs) + '};')
+        body.append(f' double value=NNPredict(x); if(!std::isfinite(value)) throw std::runtime_error("Non-finite prediction");'
+                    f' error=std::max(error,std::abs(value-({expected}))); ++checks; }}\n')
+    tolerance = '1e-5' if gpu else '1e-11'
+    body.append(f' std::cout << "portable-{number} max error=" << error << "\\n";'
+                f' if(error>{tolerance}) throw std::runtime_error("MT5 parity case {number}");\n')
+    body.append('std::vector<double> close={1,2,3,4,5,6,7,8},curve;'
+                'NNProject(close,7,12,3,1,0,curve);'
+                'if(std::abs(curve[1]-23.0/3)>1e-12 || curve[12]!=8) throw std::runtime_error("SMA projection"); ++checks;\n')
+    body.append('}\n}\n' + '\n'.join('#undef '+m for m in macros) + '\n')
+    parts.append(''.join(body))
+    calls.append(f'case{number}::test();')
+if not calls:
+    raise SystemExit('No exported fixtures; run core_tests first.')
+parts.append('int main(){try{'+''.join(calls)+'std::cout<<"PASS: "<<checks<<" portable checks\\n";return 0;}'
+             'catch(const std::exception&e){std::cerr<<e.what();return 1;}}')
+(output/'parity.cpp').write_text(''.join(parts), encoding='utf-8')
+(output/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.15)\nproject(parity LANGUAGES CXX)\n'
+                                    'add_executable(parity parity.cpp)\ntarget_compile_features(parity PRIVATE cxx_std_17)\n'
+                                    'if(MSVC)\n target_compile_options(parity PRIVATE /EHsc)\nendif()\n', encoding='utf-8')
+subprocess.run(['cmake','-S',str(output),'-B',str(output/'build')], check=True)
+subprocess.run(['cmake','--build',str(output/'build'),'--config','Release'], check=True)
+binary = output/'build'/'Release'/'parity.exe'
+if not binary.exists(): binary = output/'build'/'parity'
+subprocess.run([str(binary)], check=True)

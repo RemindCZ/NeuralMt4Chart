@@ -7,6 +7,7 @@ interface
 uses Classes, SysUtils, Math, IniFiles, rf_types, rf_data, rf_lstm, rf_stack, rf_io, rf_checkpoint;
 
 type
+  TContinueCalculation = function: Boolean of object;
   TNeuralNet = class
   private
     FGpu: TLSTMModel;
@@ -20,13 +21,16 @@ type
     Velocity: TVector;
     PriceScale, VolumeScale: Double;
     Horizon: Integer;
+    FullTrainingPasses, FullTrainingSamples: Integer;
     TrainingSource: string;
     property Weights: TVector read GetWeights;
     function ParameterCount: Integer;
+    function BatchCapacity: Integer;
     function PreviewWeights(Limit: Integer = 512): TVector;
     constructor Create(const G: TGenome);
     destructor Destroy; override;
     function Predict(const X: TVector): Double;
+    function PredictBatch(const X: TVector; Count: Integer): TVector;
     function Gradient(const X: TVector; Target: Double; out Grad: TVector): Double;
     function Train(const X: TVector; Target: Double): Double;
     function TrainBatch(const X, Y: TVector; Count: Integer): Double;
@@ -39,7 +43,7 @@ type
   end;
 
 function Evaluate(Net: TNeuralNet; Data: TMarketData; Split: TDataSplit;
-  Limit: Integer; CommonWindow: Integer = 0): TMetrics;
+  Limit: Integer; CommonWindow: Integer = 0; ContinueCalculation: TContinueCalculation = nil): TMetrics;
 
 implementation
 
@@ -112,6 +116,12 @@ end;
 function TNeuralNet.ParameterCount: Integer;
 begin
   if Assigned(FGpu) then Result := FGpu.ParameterCount else Result := Length(FWeights);
+end;
+
+function TNeuralNet.BatchCapacity: Integer;
+begin
+  Result := Max(1, Min(128, 8000000 div
+    (Genome.WindowSize * (FeatureCount + 12 * HiddenNeuronCount(Genome)))));
 end;
 
 function TNeuralNet.PreviewWeights(Limit: Integer): TVector;
@@ -280,6 +290,20 @@ begin
   Result := FGpu.TrainBatch(X, Y, Count, Genome.Rate); FWeights := nil;
 end;
 
+function TNeuralNet.PredictBatch(const X: TVector; Count: Integer): TVector;
+var I, Width: Integer; One: TVector;
+begin
+  Width := Genome.WindowSize * FeatureCount;
+  if (Count < 1) or (Int64(Count) * Width <> Length(X)) then
+    raise Exception.Create('Invalid prediction batch shape');
+  if Assigned(FGpu) then Exit(FGpu.PredictBatch(X, Count));
+  SetLength(Result, Count); SetLength(One, Width);
+  for I := 0 to Count - 1 do begin
+    Move(X[I * Width], One[0], Width * SizeOf(Double));
+    Result[I] := Predict(One);
+  end;
+end;
+
 function TNeuralNet.Clone: TNeuralNet;
 begin
   Result := TNeuralNet.Create(Genome);
@@ -292,6 +316,7 @@ begin
   end;
   Result.PriceScale := PriceScale; Result.VolumeScale := VolumeScale;
   Result.Horizon := Horizon; Result.TrainingSource := TrainingSource;
+  Result.FullTrainingPasses := FullTrainingPasses; Result.FullTrainingSamples := FullTrainingSamples;
   except Result.Free; raise; end;
 end;
 
@@ -337,6 +362,8 @@ begin
     F.WriteInteger('Network', 'Window', Genome.WindowSize);
     F.WriteInteger('Network', 'Hidden', Genome.HiddenSize);
     F.WriteInteger('Network', 'Horizon', Horizon);
+    F.WriteInteger('Training', 'FullPasses', FullTrainingPasses);
+    F.WriteInteger('Training', 'SamplesPerPass', FullTrainingSamples);
     F.WriteInteger('Network', 'ID', Genome.ID);
     F.WriteInteger('Network', 'Parent', Genome.ParentID);
     F.WriteInteger('Network', 'Generation', Genome.Generation);
@@ -409,9 +436,11 @@ begin
     Result := TNeuralNet.Create(G);
     try
       Result.Horizon := F.ReadInteger('Network', 'Horizon', 1);
+      Result.FullTrainingPasses := F.ReadInteger('Training', 'FullPasses', 0);
+      Result.FullTrainingSamples := F.ReadInteger('Training', 'SamplesPerPass', 0);
       Result.PriceScale := ReadReal(F.ReadString('Network', 'PriceScale', '1'));
       Result.VolumeScale := ReadReal(F.ReadString('Network', 'VolumeScale', '1'));
-      if (Result.Horizon < 1) or (Result.Horizon > 48) or
+      if (Result.Horizon < 1) or (Result.Horizon > 256) or
         (Result.PriceScale <= 0) or (Result.VolumeScale <= 0) then raise Exception.Create('Invalid model scaling / horizon');
       Result.TrainingSource := F.ReadString('Network', 'Source', '');
       if F.ReadInteger('Network', 'Parameters', -1) <> Result.ParameterCount then
@@ -439,19 +468,29 @@ begin
 end;
 
 function Evaluate(Net: TNeuralNet; Data: TMarketData; Split: TDataSplit; Limit: Integer;
-  CommonWindow: Integer): TMetrics;
-var A, B, I, Step, N, Correct: Integer; X: TVector; Y, P: Double;
+  CommonWindow: Integer; ContinueCalculation: TContinueCalculation): TMetrics;
+var A, B, I, J, Count, Width, Step, N, Correct: Integer; X, Batch, Targets, Predictions: TVector; Y, P: Double;
 begin
   FillChar(Result, SizeOf(Result), 0);
   Data.Bounds(Split, Max(Net.Genome.WindowSize, CommonWindow), Net.Horizon, A, B);
   Step := 1; if Limit > 0 then Step := Max(1, (B - A + 1) div Limit);
   I := A; N := 0; Correct := 0;
+  Width := Net.Genome.WindowSize * FeatureCount;
   while I <= B do begin
-    Data.Sample(I, Net.Genome.WindowSize, Net.Horizon, Net.PriceScale, Net.VolumeScale, X, Y);
-    P := Net.Predict(X); Result.MSE := Result.MSE + Sqr(P - Y);
-    Result.MAE := Result.MAE + Abs(P - Y); Result.BaselineMSE := Result.BaselineMSE + Sqr(Y);
-    if ((P > 0) and (Y > 0)) or ((P < 0) and (Y < 0)) then Inc(Correct);
-    Inc(N); Inc(I, Step);
+    if Assigned(ContinueCalculation) and not ContinueCalculation() then Exit;
+    Count := Min(Net.BatchCapacity, (B - I) div Step + 1);
+    SetLength(Batch, Count * Width); SetLength(Targets, Count);
+    for J := 0 to Count - 1 do begin
+      Data.Sample(I, Net.Genome.WindowSize, Net.Horizon, Net.PriceScale, Net.VolumeScale, X, Targets[J]);
+      Move(X[0], Batch[J * Width], Width * SizeOf(Double)); Inc(I, Step);
+    end;
+    Predictions := Net.PredictBatch(Batch, Count);
+    for J := 0 to Count - 1 do begin
+      P := Predictions[J]; Y := Targets[J]; Result.MSE := Result.MSE + Sqr(P - Y);
+      Result.MAE := Result.MAE + Abs(P - Y); Result.BaselineMSE := Result.BaselineMSE + Sqr(Y);
+      if ((P > 0) and (Y > 0)) or ((P < 0) and (Y < 0)) then Inc(Correct);
+      Inc(N);
+    end;
   end;
   Result.Count := N; Result.MSE := Result.MSE / N; Result.MAE := Result.MAE / N;
   Result.BaselineMSE := Result.BaselineMSE / N;

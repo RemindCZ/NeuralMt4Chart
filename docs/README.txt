@@ -1,4 +1,4 @@
-NN-REMIND 0.9.1 / NEURAL MARKET LABORATORY
+NN-REMIND 0.9.2 / NEURAL MARKET LABORATORY
 Tomáš Bělák / remind.cz
 =====================================
 
@@ -30,6 +30,53 @@ a slouží ke kontrole aplikace, nikoli jako doklad předpovídání skutečnéh
 Nový experiment začíná novou populací. Načtení .rnn obnovuje jediný model pro
 predikci/test, nikoli rozběhnutou evoluci celé populace. Nastavení experimentu
 se ukládá do workbench.ini vedle EXE. Tabulka dat stránkuje po 500 řádcích.
+
+ÚPLNÉ DOTRÉNOVÁNÍ ŠAMPIÓNA
+--------------------------
+Plné průchody šampióna: 1–100, výchozí 5. Po evoluci se vítězná topologie
+učí na VŠECH použitelných oknech tréninkového oddílu. Každý průchod nově
+promíchá pořadí bez opakování a bez vynechání vzorků. Rychlost učení se
+sníží na desetinu rychlosti vítěze. Validační hodnocení používá všechny
+přípustné počátky, nikoli řídký výběr. Z dokončených plných průchodů se
+ponechá nejlepší validační checkpoint. Může být horší než model před
+dotrénováním; další trénink není zárukou lepší generalizace.
+Experiment → Dotrénovat aktuálního šampióna použije načtenou síť bez nové
+populace, její topologii, horizont a uložené normalizační konstanty.
+Zachovej odpovídající trh/periodu. K učení slouží pouze prvních 60 % dat.
+Testovací oddíl se při výběru ani tréninku nepoužívá. GPU vyhodnocení běží
+v paměťově omezených dávkách. Historie samotná zůstává v RAM.
+Stavový řádek ukazuje průchod a počty vzorků; funguje Pauza i Stop.
+Stop uprostřed průchodu ponechá poslední dokončený checkpoint; pokud není
+žádný dokončený, původního šampióna. .rnn ukládá počet úplných průchodů
+vybraného checkpointu a počet vzorků v jednom průchodu.
+
+MA PROJEKCE A SAMOSTATNÝ INDIKÁTOR MT5
+------------------------------------
+Predikce / LIVE → Zobrazení predikce: Cenový cíl, MA/SMA, MA/EMA.
+Perioda MA 1–5000, horizont modelu 1–256 svíček. Zelená je skutečná MA;
+žlutá plynulá budoucí projekce. EMA se inicializuje SMA první úplné periody.
+Síť odhaduje jeden cílový log-výnos. Mezi aktuálním close a cílem použijeme
+log-lineární cenovou dráhu a z ní počítáme MA spolu s pozorovanými close.
+Kubická interpolace prochází body MA, je plynulá a nepřekmitává.
+Mezilehlé body nejsou samostatné předpovědi NN; nejsou intervalem jistoty.
+F8 používá stejnou křivku; v režimu MA se změna v bp počítá od současné MA.
+
+Export → Predikční indikátor MT5 uloží jeden .mq5 s vahami i topologií.
+Soubor patří do MQL5/Indicators. Otevři jej v MetaEditoru a stiskni F7;
+vznikne .ex5. Přidej indikátor do grafu odpovídajícího trhu a timeframe.
+Inference běží v MQL5 na CPU; nepotřebuje Lazarus, bridge ani CUDA DLL,
+ani když byl model trénován na GPU. Zdroj obsahuje přesné odlišné layouty
+a rovnice CPU/GPU (zejména GRU reset-before/reset-after a pořadí bran LSTM).
+Display a MAPeriod nastavují režim. IncludeCurrentBar určuje průběžnou
+nebo uzavřenou svíčku. UseRealVolume zapni pouze pro model trénovaný
+na reálném objemu; výchozí je tickový objem jako v exportu MT5 TICKVOL.
+HistoryBars určuje počáteční rozsah zpětného přepočtu. Pro více indikátorů
+v jednom grafu nastav odlišné Instance. Rozpoznaný název dat nastaví
+TrainedSymbol a TrainedPeriod; brokerský suffix uprav v TrainedSymbol.
+AllowDifferentMarket je výslovný souhlas s použitím na jiném trhu/periodě.
+Budoucí časy jsou pravidelné kroky periody bez kalendáře uzavírek trhu.
+Indikátor pouze kreslí a počítá; neodesílá obchodní příkazy.
+Viz https://www.mql5.com/en/docs/event_handlers/oncalculate
 
 IMPLEMENTACE SÍTÍ
 ----------------
@@ -82,7 +129,7 @@ další F8 detail opět otevře. Uzavření laboratoře ukončí obě okna.
 
 Cílová cena je bodový odhad. Pravá část grafu zvětšuje jeden predikční
 horizont; zářící spojnice neznamená odhad mezilehlých cen. Změna v bp se
-počítá od ceny vstupní svíčky, která je uvedena vedle grafu. Cíl udává close
+počítá od ceny vstupní svíčky, v režimu MA od současné MA. Cíl udává close
 cílové svíčky v časové zóně dat. Hodiny PC jsou označené samostatně.
 Odečty odhadu uchovávají nejvýše 240 skutečně pozorovaných změn za posledních
 60 sekund od otevření okna, v paměti. Při změně modelu nebo zdroje se stopa
@@ -116,6 +163,7 @@ Volitelné spuštění s konkrétním pracovním pohledem:
   NeuralMT4chart.exe --data=C:\data\BTCUSD.csv --model=C:\models\btc.rnn --live --prediction-window
 Při mezerách v cestě uzavři celý argument --data=... nebo --model=... do uvozovek.
 Samotný přepínač --prediction-window otevře detail i bez živého můstku.
+--projection=sma nebo --projection=ema a --ma-period=20 zvolí MA pohled.
 NN-Remind-LIVE.cmd načte přiloženou BTCUSD ukázku, model a otevře živý detail.
 
 ROZŠÍŘENÍ GPU LSTM
@@ -161,9 +209,10 @@ měřítkem. Vstupy se omezí na [-8,8]. Cíl je log(close[t+h]/close[t]) / pric
 Oddíly jsou chronologické 60 % TRAIN / 20 % VALIDATION / 20 % TEST.
 Každý vstup i cílový horizont musí ležet ve svém oddílu; přes hranice se okna
 nepřenášejí. Scaler se odhaduje výhradně z TRAIN. Populace používá společnou
-validační oblast danou maximální možnou délkou okna. Validační výběr pro rychlost
-používá deterministicky vzorkovanou část; závěrečné testovací metriky všechny
-dostupné testovací počátky. Baseline je nulový log-výnos (poslední známá cena).
+validační oblast danou maximální možnou délkou okna. Validační výběr používá
+VŠECHNY přípustné počátky, stejně jako závěrečné testovací metriky.
+Grafický náhled může zobrazovat méně bodů; výběr sítě tím není ovlivněn.
+Baseline je nulový log-výnos (poslední známá cena).
 Skill = 1 - MSE_model / MSE_baseline. Kladné číslo překonává tuto baseline.
 Přesnost směru sama o sobě neříká, zda strategie po nákladech vydělává.
 

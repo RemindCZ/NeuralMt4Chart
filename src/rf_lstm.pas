@@ -21,6 +21,7 @@ type
     constructor CreateTopology(const G: TGenome);
     destructor Destroy; override;
     function Predict(const X: TVector): Double;
+    function PredictBatch(const X: TVector; Count: Integer): TVector;
     function TrainBatch(const X, Y: TVector; Count: Integer; Rate: Double): Double;
     function StateText: string;
     procedure SetState(const State: string);
@@ -211,6 +212,17 @@ destructor TLSTMModel.Destroy;
 begin
   if (FHandle > 0) and Assigned(DNFree) then DNFree(FHandle);
   inherited Destroy;
+end;
+
+function TLSTMModel.PredictBatch(const X: TVector; Count: Integer): TVector;
+var I: Integer;
+begin
+  if (Count < 1) or (Int64(Count) * FWindow * FeatureCount <> Length(X)) then
+    raise Exception.Create('Invalid prediction batch shape');
+  SetLength(Result, Count);
+  Check(DNPredict(FHandle, @X[0], Count, FWindow * FeatureCount, 0, @Result[0]), 'batch prediction');
+  for I := 0 to Count - 1 do if not Finite(Result[I]) then
+    raise Exception.Create('Non-finite batch prediction');
 end;
 
 function TLSTMModel.Predict(const X: TVector): Double;

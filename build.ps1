@@ -1,6 +1,7 @@
 param([string]$LazarusRoot = '', [switch]$Tests, [switch]$DebugBuild, [switch]$TraceBuild, [string]$OutputFolder = 'bin')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
+& (Join-Path $PSScriptRoot 'update-mt5-templates.ps1')
 if (-not $LazarusRoot) {
     foreach ($candidate in @('H:\lazarus','G:\lazarus','C:\lazarus')) {
         if (Test-Path -LiteralPath (Join-Path $candidate 'lcl')) { $LazarusRoot = $candidate; break }

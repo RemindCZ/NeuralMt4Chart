@@ -3,7 +3,7 @@ program core_tests;
 {$mode objfpc}{$H+}
 
 uses {$ifdef unix}cthreads,{$endif} Classes, SysUtils, Math, DateUtils, IniFiles,
-  rf_types, rf_data, rf_network, rf_population, rf_analysis, rf_lstm, rf_stream, rf_topology, rf_preferences, rf_checkpoint;
+  rf_types, rf_data, rf_network, rf_population, rf_analysis, rf_lstm, rf_stream, rf_topology, rf_preferences, rf_checkpoint, rf_projection, rf_mt5;
 
 var Passed: Integer; TestDir: string;
 
@@ -115,13 +115,18 @@ begin
       Check(Snap.ErrorText = '', 'parallel population has no errors: ' + Snap.ErrorText);
       Check(Snap.CompletedJobs = Snap.TotalJobs, 'all scheduled epochs completed');
       Check(Snap.Generation = 2, 'genetic generation completed');
-      Check(Length(Snap.LossHistory) = 4, 'epoch histories published');
+      Check(Length(Snap.LossHistory) = 4 + Config.ChampionPasses, 'evolution and complete champion passes published');
       Check(Snap.ChampionMetrics.Count > 0, 'champion selected on validation');
       for I := 0 to High(Snap.Scores) do
         Check(Snap.Scores[I].Genome.ID > 0, 'genotype identity');
       Champion := P.ChampionCopy;
       try
         Check(Assigned(Champion), 'champion deep copy');
+        Check((Champion.FullTrainingPasses >= 1) and (Champion.FullTrainingPasses <= Config.ChampionPasses), 'retained champion completed full data passes');
+        Check(Champion.FullTrainingSamples = Data.TrainEnd - Champion.Horizon - Champion.Genome.WindowSize + 1,
+          'every eligible training window visited in a complete pass');
+        Check(Snap.ChampionMetrics.Count = Data.ValidationEnd - Data.TrainEnd - 16 - Champion.Horizon,
+          'champion scored on the entire common validation partition');
         R := RunHoldout(Champion, Data, 2, 0, Rows);
         Check(R.Metrics.Count > 0, 'untouched holdout evaluated');
         Check(Length(R.Equity) = Rows.Count - 1, 'trade report row count');
@@ -683,6 +688,106 @@ begin
   finally N.Free; D.Free; end;
 end;
 
+procedure TestChampionRefinement;
+var Data: TMarketData; Net, Best: TNeuralNet; Run: TPopulation; C: TRunConfig;
+  G: TGenome; S: TRunSnapshot; X: TVector; Y, Before: Double; Started: QWord;
+begin
+  Data:=TMarketData.Create; Net:=nil;
+  try
+    Data.MakeDemo(800,17); G:=SmallGenome(nkRNN); Net:=TNeuralNet.Create(G);
+    Net.PriceScale:=Data.PriceScale; Net.VolumeScale:=Data.VolumeScale;
+    Data.Sample(100,G.WindowSize,1,Net.PriceScale,Net.VolumeScale,X,Y); Before:=Net.Predict(X);
+    C:=DefaultRunConfig; C.ChampionPasses:=2;
+    Run:=TPopulation.Create(Data,C,Net);
+    try
+      Run.Start; Started:=GetTickCount64;
+      repeat
+        Sleep(10); S:=Run.Snapshot;
+        if GetTickCount64-Started>30000 then begin Run.RequestStop; raise Exception.Create('Refinement timeout'); end;
+      until S.Finished;
+      Best:=Run.ChampionCopy;
+      try
+        Check((S.ErrorText='') and (S.TotalJobs=0) and (S.RefinePass=2),'standalone champion refinement without a new population');
+        Check((Best.Genome.ID=Net.Genome.ID) and (Best.FullTrainingPasses>=1),'standalone refinement keeps champion topology and identity');
+        Check((Net.Predict(X)=Before) and (Net.FullTrainingPasses=0),'refinement works on a private clone');
+      finally Best.Free; end;
+    finally Run.Free; end;
+    C.ChampionPasses:=100; Run:=TPopulation.Create(Data,C,Net);
+    try
+      Run.Start; Started:=GetTickCount64;
+      repeat
+        Sleep(1); S:=Run.Snapshot;
+        if GetTickCount64-Started>30000 then begin Run.RequestStop; raise Exception.Create('Refinement start timeout'); end;
+      until S.Refining or S.Finished;
+      Run.TogglePause; Sleep(40); S:=Run.Snapshot;
+      Check(S.Paused and S.Running,'complete champion pass can be paused');
+      Run.RequestStop; Run.WaitFor; S:=Run.Snapshot;
+      Check(S.Finished and not S.Running and not S.Paused and (S.ErrorText=''),'paused full refinement stops cleanly');
+    finally Run.Free; end;
+  finally Net.Free; Data.Free; end;
+end;
+
+procedure TestProjectionAndBatch(GPU: Boolean);
+var Data: TMarketData; Net, Loaded: TNeuralNet; G: TGenome; K, I, J, CaseNumber: Integer;
+  X, Batch, Expected, Actual, C, Smooth, Old, MA: TVector; Y, Error, Lo, Hi: Double;
+  Rows: TStringList; Line, Base: string; Mode: TProjectionMode;
+begin
+  Data := TMarketData.Create; Rows := TStringList.Create;
+  try
+    Data.MakeDemo(800, 17);
+    for K := 0 to 9 do begin
+      if GPU and (K in [0,1,2,7,9]) then Continue;
+      if K < 3 then G := SmallGenome(TNetKind(K)) else G := StackGenome(K - 3, GPU);
+      if GPU then CaseNumber := K + 10 else CaseNumber := K;
+      Net := TNeuralNet.Create(G);
+      try
+        Net.Horizon := 24; Net.PriceScale := Data.PriceScale; Net.VolumeScale := Data.VolumeScale;
+        Net.FullTrainingSamples := 451; Net.FullTrainingPasses := 3;
+        SetLength(Batch, 7 * G.WindowSize * FeatureCount); SetLength(Expected, 7);
+        Rows.Clear;
+        for I := 0 to 6 do begin
+          Data.Sample(50+I*73,G.WindowSize,Net.Horizon,Net.PriceScale,Net.VolumeScale,X,Y);
+          Move(X[0], Batch[I*Length(X)], Length(X)*SizeOf(Double));
+          Expected[I] := Net.Predict(X); Line := RealText(Expected[I]);
+          for J := 0 to High(X) do Line := Line + ';' + RealText(X[J]); Rows.Add(Line);
+        end;
+        Actual := Net.PredictBatch(Batch, 7); Error := 0;
+        for I := 0 to 6 do Error := Max(Error, Abs(Actual[I]-Expected[I]));
+        if GPU then Check(Error<1e-5,'GPU batch/scalar parity '+IntToStr(K))
+        else Check(Error<1e-12,'CPU batch/scalar parity '+IntToStr(K));
+        Base := TestDir + 'portable-' + IntToStr(CaseNumber);
+        ExportMT5(Net, Base+'.mqh', pmEMA, 20, True); Rows.SaveToFile(Base+'.csv');
+        ExportMT5(Net, Base+'.mq5', pmEMA, 20);
+        Net.Save(Base+'.rnn'); Loaded := TNeuralNet.Load(Base+'.rnn');
+        try Check((Loaded.FullTrainingPasses=3) and (Loaded.FullTrainingSamples=451),'complete training provenance round-trip');
+        finally Loaded.Free; end;
+      finally Net.Free; end;
+    end;
+    if GPU then Exit;
+    for I := 0 to High(Data.Bars) do Data.Bars[I].Close := I+1;
+    for Mode := pmSMA to pmEMA do begin
+      C := ProjectCurve(Data.Bars, 7, 12, 3, Mode, 0);
+      MA := MovingAverage(Data.Bars, 7, 3, Mode);
+      Check(Abs(C[0]-MA[7])<1e-12,'MA projection joins the actual moving average');
+      for I := 8 to High(Data.Bars) do Data.Bars[I].Close := 1e6;
+      Old := ProjectCurve(Data.Bars, 7, 12, 3, Mode, 0);
+      Error := 0; for I := 0 to High(C) do Error := Max(Error, Abs(C[I]-Old[I]));
+      Check(Error=0,'MA projection never reads future historical closes');
+      if Mode=pmSMA then Check((Abs(C[1]-23/3)<1e-12) and (C[3]=8) and (C[12]=8),'SMA rolls from observed to projected prices');
+      if Mode=pmEMA then Check(Abs(C[1]-(8+C[0])/2)<1e-12,'EMA recurrence');
+    end;
+    C := ProjectCurve(Data.Bars, 7, 24, 20, pmEMA, 0);
+    Check(Length(C)=0,'MA requires enough observed warmup bars');
+    SetLength(C,5); C[0]:=10; C[1]:=15; C[2]:=14; C[3]:=14; C[4]:=9;
+    Smooth:=SmoothCurve(C); Error:=0;
+    for I:=0 to 3 do begin
+      Lo:=Min(C[I],C[I+1]); Hi:=Max(C[I],C[I+1]);
+      for J:=0 to 8 do Error:=Max(Error,Max(Lo-Smooth[I*8+J],Smooth[I*8+J]-Hi));
+    end;
+    Check((Length(Smooth)=33) and (Smooth[0]=10) and (Smooth[32]=9) and (Error<1e-12),'smooth interpolation preserves knots and does not overshoot');
+  finally Rows.Free; Data.Free; end;
+end;
+
 begin
   try
     TestDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'test-data' + DirectorySeparator;
@@ -699,10 +804,13 @@ begin
     TestReviewedIOAndInheritance;
     TestBinaryCheckpoints;
     TestValidationThreshold;
+    TestProjectionAndBatch(False);
+    TestChampionRefinement;
     if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin
       if FindCmdLineSwitch('require-binary') or FindCmdLineSwitch('-require-binary') then
         Check(LSTMHasBinaryWeights,'binary GPU extension is loaded');
       TestGPU; TestStackGPU; TestBinaryGPU;
+      TestProjectionAndBatch(True);
     end;
     WriteLn('PASS: ', Passed, ' checks');
   except on E: Exception do begin WriteLn(E.ClassName, ': ', E.Message); Halt(1); end; end;

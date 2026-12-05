@@ -11,7 +11,7 @@ foreach ($dir in @('src','tests','docs','mt5','data','.github')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $dir) -Destination (Join-Path $stage $dir) -Recurse
 }
 foreach ($file in @('NeuralMT4chart.lpr','NeuralMT4chart.lpi','NeuralMT4chart.ico','app.rc','app.res','app.manifest',
-    'build.ps1','build-lstm.ps1','package.ps1','THIRD_PARTY.txt','NN-Remind-LIVE.cmd',
+    'build.ps1','build-lstm.ps1','package.ps1','update-mt5-templates.ps1','THIRD_PARTY.txt','NN-Remind-LIVE.cmd',
     'README.md','AUTHORS.txt','.gitignore','.gitattributes')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $stage
 }

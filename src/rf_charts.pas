@@ -24,6 +24,7 @@ type
     ShowWindow, HasForecast: Boolean;
     ForecastPrice: Double;
     Historical, Inputs: TVector;
+    Average, FutureCurve: TVector;
     CaptionText, DetailText: string;
     constructor Create(AOwner: TComponent); override;
     procedure Paint; override;
@@ -91,6 +92,8 @@ begin
     end;
   end;
   if HasForecast then begin Lo := Min(Lo, ForecastPrice); Hi := Max(Hi, ForecastPrice); end;
+  for I := A to Min(PaintCursor, High(Average)) do if Average[I] > 0 then begin Lo := Min(Lo, Average[I]); Hi := Max(Hi, Average[I]); end;
+  for I := 0 to High(FutureCurve) do begin Lo := Min(Lo, FutureCurve[I]); Hi := Max(Hi, FutureCurve[I]); end;
   Span := Max(1e-8, Hi - Lo); Lo := Lo - Span * 0.12; Hi := Hi + Span * 0.12; Span := Hi - Lo;
   if ShowWindow then begin
     X := PX(Max(A, PaintCursor - WindowLength + 1)); X2 := PX(PaintCursor);
@@ -119,11 +122,20 @@ begin
       FirstPoint := False;
     end;
   Canvas.Pen.Width := 1; Canvas.Pen.Style := psDash; Canvas.Pen.Color := Amber;
+  Canvas.Pen.Style := psSolid; Canvas.Pen.Color := Green; Canvas.Pen.Width := 2;
+  for I := A + 1 to Min(PaintCursor, High(Average)) do
+    if (Average[I - 1] > 0) and (Average[I] > 0) then
+      Canvas.Line(PX(I - 1), PY(Average[I - 1]), PX(I), PY(Average[I]));
+  Canvas.Pen.Width := 1; Canvas.Pen.Style := psDash; Canvas.Pen.Color := Amber;
   X := PX(PaintCursor); Canvas.Line(X, R.Top, X, R.Bottom); Canvas.Pen.Style := psSolid;
   if HasForecast then begin
     X2 := PX(PaintCursor + Horizon); Y2 := PY(ForecastPrice);
     Canvas.Pen.Width := 3; Canvas.Pen.Color := Amber;
-    Canvas.Line(X, PY(PaintBars[PaintCursor].Close), X2, Y2);
+    if Length(FutureCurve) > 1 then begin
+      Canvas.MoveTo(X, PY(FutureCurve[0]));
+      for I := 1 to High(FutureCurve) do
+        Canvas.LineTo(X + Round((X2 - X) * I / High(FutureCurve)), PY(FutureCurve[I]));
+    end else Canvas.Line(X, PY(PaintBars[PaintCursor].Close), X2, Y2);
     Canvas.Brush.Color := Amber; Canvas.Ellipse(X2 - 5, Y2 - 5, X2 + 5, Y2 + 5);
     Canvas.Pen.Width := 1; Canvas.Brush.Color := Bg; Canvas.Font.Color := Amber;
     Canvas.TextOut(Min(X2 + UI(Self,9), Width - UI(Self,170)), Max(R.Top + UI(Self,22), Y2 - UI(Self,20)), PriceLabel(ForecastPrice));

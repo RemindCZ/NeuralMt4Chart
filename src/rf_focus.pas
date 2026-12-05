@@ -11,6 +11,8 @@ type
   TPredictionFrame = record
     Bars: TBars;
     Historical, Inputs: TVector;
+    Average, FutureCurve: TVector;
+    ProjectionTitle: string;
     Symbol, PeriodName, Status, ModelName, ModelKey: string;
     Live, Fresh, Partial, HasForecast, Synthetic: Boolean;
     WindowSize, Horizon, PeriodSeconds: Integer;
@@ -180,10 +182,11 @@ begin
   V := F.Price; if F.Live and (F.Bid > 0) then V := F.Bid;
   if V > 0 then S := PriceText(V) else S := '—';
   Ink(24, 133, S, 30, Pale);
-  Ink(24 + Mid, 112, 'CÍLOVÁ CENA / +' + IntToStr(F.Horizon) + ' SV.', 10, Gold, True);
+  Ink(24 + Mid, 112, F.ProjectionTitle + ' / +' + IntToStr(F.Horizon) + ' SV.', 10, Gold, True);
   if F.HasForecast then S := PriceText(F.Forecast) else S := '—';
   Ink(24 + Mid, 133, S, 30, Gold);
-  Ink(24 + 2 * Mid, 112, 'OD VSTUPNÍ CENY', 10, Muted, True);
+  if Length(F.Average) > 0 then S := 'OD SOUČASNÉ MA' else S := 'OD VSTUPNÍ CENY';
+  Ink(24 + 2 * Mid, 112, S, 10, Muted, True);
   C := UpColor; if F.ReturnBP < 0 then C := DownColor;
   if F.HasForecast then ChangeText := SignedText(F.ReturnBP) else ChangeText := '—';
   Ink(24 + 2 * Mid, 133, ChangeText + ' bp', 28, C);
@@ -210,7 +213,8 @@ begin
     Ring(CX, CY, 60, C);
     if F.Live and F.Fresh and (ClockNow - FLastChange < 650) then
       Ring(CX, CY, 78, $807149);
-    Ink(CX - 40, CY - 33, 'VÝSTUP SÍTĚ', 11, Muted);
+    if Length(F.Average) > 0 then S := 'POSUN MA' else S := 'VÝSTUP SÍTĚ';
+    Ink(CX - 40, CY - 33, S, 11, Muted);
     Size := 29; if Length(ChangeText) > 6 then Size := 23;
     Canvas.Font.Height := -SX(Size); Canvas.Font.Style := [];
     X := Canvas.TextWidth(ChangeText) / FScale;
@@ -224,7 +228,7 @@ begin
   if F.HasForecast then begin
     TargetTime := F.OriginTime + (F.Horizon + 1) * F.PeriodSeconds / 86400;
     Ink(Side + 18, 347, 'CÍL / CLOSE SVÍČKY', 10, Muted);
-    Ink(Side + 18, 365, FormatDateTime('hh:nn:ss', TargetTime) + '  /  čas dat', 17, Gold);
+    Ink(Side + 18, 365, FormatDateTime('dd.mm. hh:nn', TargetTime) + ' / čas dat', 15, Gold);
     Ink(Side + 18, 394, 'Vstup: ' + PriceText(F.Price), 12, Pale);
     S := 'uzavřená svíčka'; if F.Partial then S := 'vznikající svíčka';
     Ink(Side + 18, 415, S + ' / ' + IntToStr(F.WindowSize) + ' kroků', 11, Muted);
@@ -248,6 +252,8 @@ begin
       end;
     end;
     if F.HasForecast then begin Lo := Min(Lo, F.Forecast); Hi := Max(Hi, F.Forecast); end;
+    for I := First to Min(N - 1, High(F.Average)) do if F.Average[I] > 0 then begin Lo := Min(Lo, F.Average[I]); Hi := Max(Hi, F.Average[I]); end;
+    for I := 0 to High(F.FutureCurve) do begin Lo := Min(Lo, F.FutureCurve[I]); Hi := Max(Hi, F.FutureCurve[I]); end;
     Span := Max(1e-8, Hi - Lo); Lo := Lo - Span * 0.2; Hi := Hi + Span * 0.2; Span := Hi - Lo;
     Block(NowX + 1, TopY, RightX, BottomY, $261E19);
     if ShowWindow and (F.WindowSize > 0) then begin
@@ -279,6 +285,9 @@ begin
         Rule(PX(I - 1), PY(F.Historical[I - 1]), PX(I), PY(F.Historical[I]), $967251);
     end;
     Rule(NowX, TopY, NowX, BottomY, $80745C);
+    for I := First + 1 to Min(N - 1, High(F.Average)) do
+      if (F.Average[I - 1] > 0) and (F.Average[I] > 0) then
+        Rule(PX(I - 1), PY(F.Average[I - 1]), PX(I), PY(F.Average[I]), UpColor, 2);
     Ink(NowX + 9, TopY + 7, 'PROJEKCE', 10, Gold, True);
     Ink(NowX + 9, TopY + 23, '+' + IntToStr(F.Horizon) + ' sv. / zvětšeno', 10, Muted);
     if F.HasForecast then begin
@@ -286,9 +295,22 @@ begin
       for I := 0 to 15 do begin
         X := NowX + (RightX - NowX) * I / 16; Rule(X, Y, X + 3, Y, $7A6B51);
       end;
-      Rule(NowX, Y, X2, Y2, $594732, 7);
-      Rule(NowX, Y, X2, Y2, $8F7450, 4);
-      Rule(NowX, Y, X2, Y2, Gold, 2);
+      if Length(F.FutureCurve) > 1 then begin
+        Y := PY(F.FutureCurve[0]);
+        for I := 1 to High(F.FutureCurve) do begin
+          X := NowX + (X2 - NowX) * (I - 1) / High(F.FutureCurve);
+          V := NowX + (X2 - NowX) * I / High(F.FutureCurve);
+          Rule(X, PY(F.FutureCurve[I - 1]), V, PY(F.FutureCurve[I]), $594732, 6);
+        end;
+        for I := 1 to High(F.FutureCurve) do begin
+          X := NowX + (X2 - NowX) * (I - 1) / High(F.FutureCurve);
+          V := NowX + (X2 - NowX) * I / High(F.FutureCurve);
+          Rule(X, PY(F.FutureCurve[I - 1]), V, PY(F.FutureCurve[I]), Gold, 2);
+        end;
+      end else begin
+        Rule(NowX, Y, X2, Y2, $594732, 7);
+        Rule(NowX, Y, X2, Y2, Gold, 2);
+      end;
       Ring(NowX, Y, 4, Cyan, 2); Ring(X2, Y2, 11, $80684A);
       Ring(X2, Y2, 6, Gold, 2);
       Block(X2 - 2, Y2 - 2, X2 + 3, Y2 + 3, Pale);
@@ -297,10 +319,11 @@ begin
     end else Ink(LeftX + 20, TopY + 65, 'Čekám na výstup modelu…', 16, Muted);
     Ink(LeftX, BottomY + 10, FormatDateTime('hh:nn', F.Bars[First].Time), 10, Muted);
     Ink(NowX - 45, BottomY + 10, FormatDateTime('hh:nn', F.Bars[N - 1].Time), 10, Cyan);
-    Ink(NowX + 10, BottomY + 10, 'jeden cílový bod', 10, Gold);
+    Ink(NowX + 10, BottomY + 10, F.ProjectionTitle + ' / projekce', 10, Gold);
     Ink(LeftX, BottomY + 29, 'CENA', 9, Cyan, True);
     Ink(LeftX + 55, BottomY + 29, 'ZPĚTNÝ PŘEPOČET', 9, $B29679);
     Ink(LeftX + 196, BottomY + 29, 'ODHAD', 9, Gold, True);
+    if Length(F.Average) > 0 then Ink(LeftX + 270, BottomY + 29, F.ProjectionTitle, 9, UpColor, True);
   end else Ink(34, 250, 'Čekám na tržní data…', 18, Muted);
 
   if ShowWindow then begin

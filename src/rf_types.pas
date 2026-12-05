@@ -58,6 +58,7 @@ type
   TRunConfig = record
     Population, Workers, Generations, EpochsPerGeneration, SamplesPerEpoch: Integer;
     WindowSize, HiddenSize, Horizon: Integer;
+    ChampionPasses: Integer;
     Seed: LongWord;
     Rate, Mutation: Double;
     Family: Integer; { 0 = mixed, 1 = BPN, 2 = Elman, 3 = GRU }
@@ -68,6 +69,8 @@ type
   TRunSnapshot = record
     Running, Paused, Finished: Boolean;
     Generation, CompletedJobs, TotalJobs: Integer;
+    Refining: Boolean;
+    RefinePass, RefinePasses, RefineSamples, RefineTotal: Integer;
     MessageText, ErrorText: string;
     Scores: TScores;
     LossHistory, ValidationHistory: TVector;
@@ -128,6 +131,7 @@ begin
   Result.WindowSize := 24;
   Result.HiddenSize := 12;
   Result.Horizon := 1;
+  Result.ChampionPasses := 5;
   Result.Seed := 2015;
   Result.Rate := 0.003;
   Result.Mutation := 0.12;

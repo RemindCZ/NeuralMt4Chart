@@ -12,7 +12,7 @@
     </General>
     <BuildModes Count="1"><Item1 Name="Default" Default="True"/></BuildModes>
     <RequiredPackages Count="1"><Item1><PackageName Value="LCL"/></Item1></RequiredPackages>
-    <Units Count="16">
+    <Units Count="18">
       <Unit0><Filename Value="NeuralMT4chart.lpr"/><IsPartOfProject Value="True"/></Unit0>
       <Unit1><Filename Value="src/rf_main.pas"/><IsPartOfProject Value="True"/><ComponentName Value="Workbench"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit1>
       <Unit2><Filename Value="src/rf_types.pas"/><IsPartOfProject Value="True"/></Unit2>
@@ -29,6 +29,8 @@
       <Unit13><Filename Value="src/rf_topology_view.pas"/><IsPartOfProject Value="True"/></Unit13>
       <Unit14><Filename Value="src/rf_topology_editor.pas"/><IsPartOfProject Value="True"/></Unit14>
       <Unit15><Filename Value="src/rf_preferences.pas"/><IsPartOfProject Value="True"/></Unit15>
+      <Unit16><Filename Value="src/rf_projection.pas"/><IsPartOfProject Value="True"/></Unit16>
+      <Unit17><Filename Value="src/rf_mt5.pas"/><IsPartOfProject Value="True"/></Unit17>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
