@@ -1,6 +1,6 @@
 unit rf_population;
 
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$codepage utf8}
 
 interface
 
@@ -296,12 +296,8 @@ begin
               if FConfig.Family = 0 then G.Kind := TNetKind(R.Pick(3))
               else if FConfig.Family = 5 then G.Kind := TNetKind(R.Pick(4));
             end;
-            Children[I] := TNeuralNet.Create(G);
-            Children[I].PriceScale := FData.PriceScale; Children[I].VolumeScale := FData.VolumeScale;
-            Children[I].Horizon := FConfig.Horizon; Children[I].TrainingSource := FData.Fingerprint;
-          end else begin
-            Children[I] := FNets[Parent].Clone; Children[I].Genome := G;
           end;
+          Children[I] := FNets[Parent].Descendant(G);
           Children[I].Mutate(R, FConfig.Mutation, FNets[Mate]);
         end;
       end;

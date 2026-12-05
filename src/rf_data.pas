@@ -1,10 +1,10 @@
 unit rf_data;
 
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$codepage utf8}
 
 interface
 
-uses Classes, SysUtils, Math, DateUtils, rf_types;
+uses Classes, SysUtils, Math, DateUtils, rf_types, rf_io;
 
 type
   TBar = record
@@ -31,21 +31,57 @@ type
     function Fingerprint: string;
   end;
 
+function ParseStamp(const S: string): TDateTime;
+
 implementation
 
 function ParseStamp(const S: string): TDateTime;
-var V: string; Y, M, D, HH, NN, SS: Word;
-begin
-  V := StringReplace(Trim(S), '.', '-', [rfReplaceAll]);
-  V := StringReplace(V, '/', '-', [rfReplaceAll]);
-  if Length(V) < 10 then raise Exception.Create('Expected YYYY.MM.DD date');
-  Y := StrToInt(Copy(V, 1, 4)); M := StrToInt(Copy(V, 6, 2));
-  D := StrToInt(Copy(V, 9, 2)); HH := 0; NN := 0; SS := 0;
-  if Length(V) >= 16 then begin
-    HH := StrToInt(Copy(V, 12, 2)); NN := StrToInt(Copy(V, 15, 2));
+var V: string; P, Y, M, D, HH, NN, SS, MS, N, TZH, TZM, Sign: Integer; Sep: Char;
+  function Number(MinDigits, MaxDigits: Integer): Integer;
+  var Start: Integer;
+  begin
+    Start := P; Result := 0;
+    while (P <= Length(V)) and (V[P] in ['0'..'9']) do begin
+      if P - Start >= MaxDigits then raise Exception.Create('Too many timestamp digits');
+      Result := Result * 10 + Ord(V[P]) - Ord('0'); Inc(P);
+    end;
+    if P - Start < MinDigits then raise Exception.Create('Missing timestamp digits');
   end;
-  if Length(V) >= 19 then SS := StrToInt(Copy(V, 18, 2));
-  Result := EncodeDate(Y, M, D) + EncodeTime(HH, NN, SS, 0);
+  procedure Expect(C: Char);
+  begin
+    if (P > Length(V)) or (V[P] <> C) then raise Exception.Create('Invalid timestamp separator');
+    Inc(P);
+  end;
+begin
+  V := Trim(S); P := 1; HH := 0; NN := 0; SS := 0; MS := 0; TZH := 0; TZM := 0; Sign := 0;
+  Y := Number(4,4);
+  if (P > Length(V)) or not (V[P] in ['-', '.', '/']) then raise Exception.Create('Expected YYYY-MM-DD date');
+  Sep := V[P]; Inc(P); M := Number(1,2); Expect(Sep); D := Number(1,2);
+  if P <= Length(V) then begin
+    if not (V[P] in [' ', 'T', 't']) then raise Exception.Create('Expected date/time separator');
+    Inc(P); HH := Number(1,2); Expect(':'); NN := Number(2,2);
+    if (P <= Length(V)) and (V[P] = ':') then begin
+      Inc(P); SS := Number(2,2);
+      if (P <= Length(V)) and (V[P] = '.') then begin
+        Inc(P); N := 0;
+        while (P <= Length(V)) and (V[P] in ['0'..'9']) do begin
+          if N < 3 then MS := MS * 10 + Ord(V[P]) - Ord('0');
+          Inc(P); Inc(N);
+        end;
+        if (N = 0) or (N > 9) then raise Exception.Create('Invalid fractional seconds');
+        while N < 3 do begin MS := MS * 10; Inc(N); end;
+      end;
+    end;
+    if (P <= Length(V)) and (V[P] in ['Z','z']) then Inc(P)
+    else if (P <= Length(V)) and (V[P] in ['+','-']) then begin
+      Sign := 1; if V[P] = '-' then Sign := -1;
+      Inc(P); TZH := Number(2,2); Expect(':'); TZM := Number(2,2);
+      if (TZH > 14) or (TZM > 59) or ((TZH = 14) and (TZM <> 0)) then
+        raise Exception.Create('Invalid UTC offset');
+    end;
+  end;
+  if P <= Length(V) then raise Exception.Create('Unexpected timestamp suffix');
+  Result := EncodeDate(Y,M,D) + EncodeTime(HH,NN,SS,MS) - Sign * (TZH*60+TZM)/1440;
 end;
 
 procedure TMarketData.CheckAndPrepare;
@@ -79,7 +115,7 @@ begin
 end;
 
 procedure TMarketData.LoadCSV(const FileName: string);
-var F: TextFile; Line, H: string; Fields, Headers: TStringList;
+var F: TSharedTextReader; Line, H: string; Fields, Headers: TStringList;
   N, RowNo, I, IDt, ITm, IO, IH, IL, IC, IV, ISpr: Integer; Delim: Char;
   B: TBar;
   function Col(const Key: string): Integer;
@@ -93,10 +129,9 @@ var F: TextFile; Line, H: string; Fields, Headers: TStringList;
 begin
   Fields := TStringList.Create; Headers := TStringList.Create;
   try
-    AssignFile(F, FileName); Reset(F);
+    F := TSharedTextReader.Create(FileName);
     try
-      if EOF(F) then raise Exception.Create('Empty CSV');
-      ReadLn(F, Line);
+      if not F.ReadLine(Line) then raise Exception.Create('Empty CSV');
       if Copy(Line, 1, 3) = #$EF#$BB#$BF then Delete(Line, 1, 3);
       if Pos(#9, Line) > 0 then Delim := #9
       else if Pos(';', Line) > 0 then Delim := ';' else Delim := ',';
@@ -116,8 +151,8 @@ begin
         raise Exception.Create('CSV needs DATE, OPEN, HIGH, LOW, CLOSE headers.');
       Fields.StrictDelimiter := True; Fields.Delimiter := Delim;
       N := 0; RowNo := 1; SetLength(Bars, 4096);
-      while not EOF(F) do begin
-        ReadLn(F, Line); Inc(RowNo);
+      while F.ReadLine(Line) do begin
+        Inc(RowNo);
         if Trim(Line) = '' then Continue;
         try
           Fields.DelimitedText := Line;
@@ -133,7 +168,7 @@ begin
         end;
       end;
       SetLength(Bars, N);
-    finally CloseFile(F); end;
+    finally F.Free; end;
     Name := ChangeFileExt(ExtractFileName(FileName), ''); Source := FileName;
     CheckAndPrepare;
   finally Fields.Free; Headers.Free; end;

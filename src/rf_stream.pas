@@ -1,6 +1,6 @@
 unit rf_stream;
 
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$codepage utf8}
 
 interface
 
@@ -84,8 +84,11 @@ begin
       History := TMarketData.Create;
       try
         History.LoadCSV(IncludeTrailingPathDelimiter(Folder) + HistoryName);
-        if History.Bars[High(History.Bars)].Time > Quote.CurrentBar.Time - 0.5 / 86400 then
-          raise Exception.Create('Waiting for matching MT5 history and quote snapshots');
+        if History.Bars[High(History.Bars)].Time > Quote.CurrentBar.Time - 0.5 / 86400 then begin
+          FreeAndNil(History); Quote.Fresh := False;
+          Quote.Status := 'ČEKÁM NA SYNCHRONIZACI SVÍČKY';
+          Exit;
+        end;
         History.Name := Quote.Symbol + ' / ' + Quote.Timeframe + ' / MT5';
         FLastHistory := Token;
       except FreeAndNil(History); raise; end;

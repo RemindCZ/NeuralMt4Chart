@@ -60,7 +60,7 @@ procedure TForecastChart.Paint;
 const FeatureNames: array[0..4] of string = ('log C', 'body', 'range', 'd VOL', 'C pos.');
 var R: TRect; A, B, MaxIndex, I, X, Y, X2, Y2, K, J, HeatHeight, Level: Integer;
   Lo, Hi, Span, V: Double; Candle: TBar; C: TColor; FirstPoint: Boolean;
-  PaintBars: TBars; Count: Integer;
+  PaintBars: TBars; Count, PaintCursor: Integer;
   function PX(Index: Integer): Integer;
   begin Result := R.Left + Round((Index - A) * (R.Right - R.Left) / Max(1, MaxIndex - A)); end;
   function PY(Value: Double): Integer;
@@ -79,9 +79,9 @@ begin
   if ShowWindow and (Length(Inputs) = WindowLength * FeatureCount) then HeatHeight := 106;
   R := Rect(90, 72, Width - 36, Height - 70 - HeatHeight);
   if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
-  CursorIndex := Max(0, Min(Count - 1, CursorIndex));
-  A := Max(0, CursorIndex - 139); B := Min(Count - 1, CursorIndex + Horizon + 8);
-  MaxIndex := Max(CursorIndex + Horizon + 12, B);
+  PaintCursor := Max(0, Min(Count - 1, CursorIndex));
+  A := Max(0, PaintCursor - 139); B := Min(Count - 1, PaintCursor + Horizon + 8);
+  MaxIndex := Max(PaintCursor + Horizon + 12, B);
   Lo := 1e100; Hi := -1e100;
   for I := A to B do begin
     if (I < 0) or (I >= Count) then raise Exception.CreateFmt('Forecast bounds: I=%d A=%d B=%d count=%d', [I,A,B,Count]);
@@ -93,7 +93,7 @@ begin
   if HasForecast then begin Lo := Min(Lo, ForecastPrice); Hi := Max(Hi, ForecastPrice); end;
   Span := Max(1e-8, Hi - Lo); Lo := Lo - Span * 0.12; Hi := Hi + Span * 0.12; Span := Hi - Lo;
   if ShowWindow then begin
-    X := PX(Max(A, CursorIndex - WindowLength + 1)); X2 := PX(CursorIndex);
+    X := PX(Max(A, PaintCursor - WindowLength + 1)); X2 := PX(PaintCursor);
     Canvas.Brush.Color := $443626; Canvas.FillRect(Rect(X - 2, R.Top, X2 + 3, R.Bottom));
     Canvas.Font.Color := Amber; Canvas.TextOut(X + 4, R.Top + 5, 'VSTUPNÍ OKNO / ' + IntToStr(WindowLength));
   end;
@@ -106,7 +106,7 @@ begin
   K := Max(1, (R.Right - R.Left) div Max(1, MaxIndex - A) div 3);
   for I := A to B do begin
     Candle := PaintBars[I]; if Candle.Close >= Candle.Open then C := Green else C := $7776D5;
-    if I > CursorIndex then C := $777777;
+    if I > PaintCursor then C := $777777;
     X := PX(I); Canvas.Pen.Color := C; Canvas.Brush.Color := C;
     Canvas.Line(X, PY(Candle.High), X, PY(Candle.Low));
     Y := PY(Max(Candle.Open, Candle.Close)); Y2 := Max(Y + 1, PY(Min(Candle.Open, Candle.Close)));
@@ -114,23 +114,23 @@ begin
   end;
   FirstPoint := True; Canvas.Pen.Width := 2; Canvas.Pen.Color := $E9C06D;
   for I := A to Min(B, High(Historical)) do
-    if (Historical[I] > 0) and (I <= CursorIndex) then begin
+    if (Historical[I] > 0) and (I <= PaintCursor) then begin
       if FirstPoint then Canvas.MoveTo(PX(I), PY(Historical[I])) else Canvas.LineTo(PX(I), PY(Historical[I]));
       FirstPoint := False;
     end;
   Canvas.Pen.Width := 1; Canvas.Pen.Style := psDash; Canvas.Pen.Color := Amber;
-  X := PX(CursorIndex); Canvas.Line(X, R.Top, X, R.Bottom); Canvas.Pen.Style := psSolid;
+  X := PX(PaintCursor); Canvas.Line(X, R.Top, X, R.Bottom); Canvas.Pen.Style := psSolid;
   if HasForecast then begin
-    X2 := PX(CursorIndex + Horizon); Y2 := PY(ForecastPrice);
+    X2 := PX(PaintCursor + Horizon); Y2 := PY(ForecastPrice);
     Canvas.Pen.Width := 3; Canvas.Pen.Color := Amber;
-    Canvas.Line(X, PY(PaintBars[CursorIndex].Close), X2, Y2);
+    Canvas.Line(X, PY(PaintBars[PaintCursor].Close), X2, Y2);
     Canvas.Brush.Color := Amber; Canvas.Ellipse(X2 - 5, Y2 - 5, X2 + 5, Y2 + 5);
     Canvas.Pen.Width := 1; Canvas.Brush.Color := Bg; Canvas.Font.Color := Amber;
     Canvas.TextOut(Min(X2 + 9, Width - 170), Max(R.Top + 22, Y2 - 20), PriceLabel(ForecastPrice));
   end;
   Canvas.Brush.Color := Bg; Canvas.Font.Color := TextColor;
   Canvas.TextOut(R.Left, R.Bottom + 8, FormatDateTime('dd.mm.yy hh:nn', PaintBars[A].Time));
-  Canvas.TextOut(Max(R.Left, PX(CursorIndex) - 70), R.Bottom + 8, FormatDateTime('dd.mm.yy hh:nn', PaintBars[CursorIndex].Time));
+  Canvas.TextOut(Max(R.Left, PX(PaintCursor) - 70), R.Bottom + 8, FormatDateTime('dd.mm.yy hh:nn', PaintBars[PaintCursor].Time));
   if HeatHeight > 0 then begin
     Canvas.Font.Size := 8; Canvas.Font.Color := TextColor;
     Canvas.TextOut(R.Left, R.Bottom + 29, 'VSTUP SÍTĚ / čas → / normalizované příznaky / zelená + / červená −');

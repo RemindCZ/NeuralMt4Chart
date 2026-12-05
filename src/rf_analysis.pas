@@ -1,6 +1,6 @@
 unit rf_analysis;
 
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$codepage utf8}
 
 interface
 

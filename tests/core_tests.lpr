@@ -215,9 +215,12 @@ begin
       try Bridge.Poll(History); except Failed := True; end;
       Check(Failed, 'bridge cannot traverse outside configured data folder');
       F.WriteString('bridge', 'history_file', 'bars.csv');
-      F.WriteString('bar', 'time', IntToStr(DateTimeToUnix(B.Time))); F.UpdateFile; Failed := False;
-      try Bridge.Poll(History); except Failed := True; end;
-      Check(Failed, 'mismatched atomic history and quote snapshots rejected');
+      F.WriteString('bar', 'time', IntToStr(DateTimeToUnix(B.Time))); F.UpdateFile;
+      Check(not Bridge.Poll(History) and (History = nil) and not Bridge.Quote.Fresh,
+        'rollover waits without publishing mixed snapshots or raising an error');
+      F.WriteString('bar', 'time', IntToStr(DateTimeToUnix(B.Time + 1/24))); F.UpdateFile;
+      Check(Bridge.Poll(History) and Assigned(History), 'same pending token is retried after rollover');
+      FreeAndNil(History);
     finally F.Free; end;
   finally Data.Free; Bridge.Free; Rows.Free; end;
 end;
@@ -484,6 +487,61 @@ begin
   Check(I<>0,'no leftover settings transaction files');
 end;
 
+procedure TestReviewedIOAndInheritance;
+var N, Child, Loaded: TNeuralNet; G: TGenome; X: TVector; I: Integer;
+  Expected: Double; Name: string; Lock: TFileStream; Failed: Boolean;
+  D: TMarketData;
+begin
+  G := SmallGenome(nkGRU); N := TNeuralNet.Create(G);
+  try
+    SetLength(X,G.WindowSize*FeatureCount);
+    for I := 0 to High(X) do X[I] := Sin(I*0.2);
+    for I := 1 to 30 do N.Train(X,0.27);
+    Expected := N.Predict(X);
+    G := N.Genome; G.Seed := 81; G.ParentID := G.ID; Inc(G.ID); Inc(G.Generation);
+    Child := N.Descendant(G);
+    try
+      Check(Abs(Child.Predict(X)-Expected)<1e-14,'unchanged topology inherits learned weights despite new seed');
+      Check((Child.Genome.ID=G.ID) and (Child.Velocity[0]=N.Velocity[0]),'descendant preserves lineage and optimizer');
+      Child.Train(X,-0.5);
+      Check(Abs(N.Predict(X)-Expected)<1e-14,'offspring training cannot modify parent');
+    finally Child.Free; end;
+    Inc(G.HiddenSize); Child := N.Descendant(G);
+    try Check((Length(Child.Weights)<>Length(N.Weights)) and (Child.Genome.HiddenSize=G.HiddenSize),
+      'changed architecture receives correctly shaped weights'); finally Child.Free; end;
+    Name := TestDir+'atomic-model.rnn'; N.Save(Name);
+    Lock := TFileStream.Create(Name,fmOpenRead or fmShareExclusive);
+    try
+      N.Train(X,0.9); Failed := False;
+      try N.Save(Name); except on E: Exception do Failed := True; end;
+      Check(Failed,'locked model replacement reports failure');
+    finally Lock.Free; end;
+    Loaded := TNeuralNet.Load(Name);
+    try Check(Abs(Loaded.Predict(X)-Expected)<1e-14,'failed save retains complete previous model'); finally Loaded.Free; end;
+    N.Save(Name); Loaded := TNeuralNet.Load(Name);
+    try Check(Abs(Loaded.Predict(X)-N.Predict(X))<1e-14,'model replacement succeeds after lock release'); finally Loaded.Free; end;
+  finally N.Free; end;
+  Check(Abs(ParseStamp('2015.1.5 9:05:00.125')-(EncodeDate(2015,1,5)+EncodeTime(9,5,0,125)))<1e-10,
+    'variable width market dates and fractional seconds');
+  Check(Abs(ParseStamp('2015-01-05T09:05:00.125000+02:00')-ParseStamp('2015/01/05 7:05:00.125Z'))<1e-10,
+    'ISO offset normalized to UTC without damaging fraction');
+  Failed := False; try ParseStamp('2015-01-05 09:05:00garbage'); except Failed := True; end;
+  Check(Failed,'timestamp trailing garbage rejected');
+  Failed := False; try ParseStamp('2015-01-05 25:05:00'); except Failed := True; end;
+  Check(Failed,'out of range timestamp rejected');
+  Name := TestDir+'roundtrip.csv';
+  { The earlier duplicate-time test intentionally damaged that CSV. }
+  D := TMarketData.Create;
+  try
+    Name := TestDir+'bridge'+DirectorySeparator+'bars.csv';
+    FileSetAttr(Name,faReadOnly);
+    try
+      Lock := TFileStream.Create(Name,fmOpenRead or fmShareDenyWrite);
+      try D.LoadCSV(Name); Check(Length(D.Bars)=800,'read-only CSV can be read alongside another reader'); finally Lock.Free; end;
+    finally FileSetAttr(Name,0); end;
+  finally D.Free; end;
+end;
+
 begin
   try
     TestDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'test-data' + DirectorySeparator;
@@ -497,6 +555,7 @@ begin
     TestStackPopulation(False);
     TestTopologyGraph;
     TestPreferences;
+    TestReviewedIOAndInheritance;
     if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin TestGPU; TestStackGPU; end;
     WriteLn('PASS: ', Passed, ' checks');
   except on E: Exception do begin WriteLn(E.ClassName, ': ', E.Message); Halt(1); end; end;

@@ -756,21 +756,22 @@ begin
 end;
 
 procedure TWorkbench.PollLive;
-var D, OldData: TMarketData; HistoryChanged: Boolean; B: TBar;
+var D, OldData: TMarketData; HistoryChanged, Synchronized: Boolean; B: TBar;
 begin
   if not FLiveEnabled then Exit;
   D := nil;
   try
-    FBridge.Poll(D); HistoryChanged := Assigned(D);
+    Synchronized := FBridge.Poll(D); HistoryChanged := Assigned(D);
     if HistoryChanged then begin
       OldData := FLiveData; FLiveData := D; D := nil;
       { GDI muze prekreslit okno uz pri zmene popisku. Nejdrive prepoj data. }
       FForecast.Market := FLiveData;
       FClosedCount := Length(FLiveData.Bars); OldData.Free;
     end;
-    if Assigned(FLiveData) then begin
+    if Assigned(FLiveData) and (FClosedCount > 0) then begin
+      SetLength(FLiveData.Bars, FClosedCount);
       B := FBridge.Quote.CurrentBar;
-      if (B.Time > FLiveData.Bars[FClosedCount - 1].Time + 0.5 / 86400) and (B.Close > 0) and
+      if Synchronized and (B.Time > FLiveData.Bars[FClosedCount - 1].Time + 0.5 / 86400) and (B.Close > 0) and
         (B.Low > 0) and (B.High >= Max(B.Open, B.Close)) and (B.Low <= Min(B.Open, B.Close)) then begin
         SetLength(FLiveData.Bars, FClosedCount + 1); FLiveData.Bars[FClosedCount] := B;
       end;
@@ -856,7 +857,7 @@ begin
 end;
 
 procedure TWorkbench.SaveModel(Sender: TObject);
-var Dlg: TSaveDialog; TempName: string;
+var Dlg: TSaveDialog;
 begin
   if not Assigned(FModel) then begin Log('Nejprve vytrénuj nebo načti síť.'); Exit; end;
   Dlg := TSaveDialog.Create(Self);
@@ -865,10 +866,7 @@ begin
     Dlg.FileName := Format('remind-%s-%d.rnn', [KindName(FModel.Genome.Kind), FModel.Genome.ID]);
     Dlg.Options := Dlg.Options + [ofOverwritePrompt];
     if Dlg.Execute then try
-      TempName := Dlg.FileName + '.writing'; FModel.Save(TempName);
-      { Uloz nejdrive uplny soubor. Ani disk nema rad optimisticke predpoklady. }
-      if FileExists(Dlg.FileName) and not DeleteFile(Dlg.FileName) then raise Exception.Create('Cannot replace model file');
-      if not RenameFile(TempName, Dlg.FileName) then raise Exception.Create('Cannot finalize model file');
+      FModel.Save(Dlg.FileName);
       Log('Síť uložena: ' + Dlg.FileName);
     except on E: Exception do ErrorBox(E); end;
   finally Dlg.Free; end;

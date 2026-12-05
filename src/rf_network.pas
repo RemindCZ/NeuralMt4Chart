@@ -1,10 +1,10 @@
 unit rf_network;
 
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$codepage utf8}
 
 interface
 
-uses Classes, SysUtils, Math, IniFiles, rf_types, rf_data, rf_lstm, rf_stack;
+uses Classes, SysUtils, Math, IniFiles, rf_types, rf_data, rf_lstm, rf_stack, rf_io;
 
 type
   TNeuralNet = class
@@ -28,6 +28,7 @@ type
     function TrainBatch(const X, Y: TVector; Count: Integer): Double;
     function IsGPU: Boolean;
     function Clone: TNeuralNet;
+    function Descendant(const G: TGenome): TNeuralNet;
     procedure Mutate(Rng: TRandomStream; Amount: Double; Other: TNeuralNet);
     procedure Save(const FileName: string);
     class function Load(const FileName: string): TNeuralNet;
@@ -272,6 +273,18 @@ begin
   Result.Horizon := Horizon; Result.TrainingSource := TrainingSource;
 end;
 
+function TNeuralNet.Descendant(const G: TGenome): TNeuralNet;
+begin
+  { Zamichat rodokmenem neni duvod zapomenout vsechno, co se rodic naucil. }
+  if SameTopology(Genome, G) then begin
+    Result := Clone; Result.Genome := G;
+  end else begin
+    Result := TNeuralNet.Create(G);
+    Result.PriceScale := PriceScale; Result.VolumeScale := VolumeScale;
+    Result.Horizon := Horizon; Result.TrainingSource := TrainingSource;
+  end;
+end;
+
 procedure TNeuralNet.Mutate(Rng: TRandomStream; Amount: Double; Other: TNeuralNet);
 var I: Integer; Compatible: Boolean; Mate: TLSTMModel;
 begin
@@ -290,9 +303,11 @@ begin
 end;
 
 procedure TNeuralNet.Save(const FileName: string);
-var F: TMemIniFile; I: Integer; S: string;
+var F: TMemIniFile; I: Integer; S, TempName: string; Output: TFileStream;
 begin
-  F := TMemIniFile.Create(FileName);
+  TempName := TransactionName(FileName); Output := nil;
+  try
+  F := TMemIniFile.Create(TempName);
   try
     F.Clear;
     if Genome.Kind = nkStack then F.WriteString('Network', 'Format', 'REMIND-NN-2')
@@ -331,6 +346,9 @@ begin
     end;
     F.UpdateFile;
   finally F.Free; end;
+  Output := TFileStream.Create(TempName, fmOpenReadWrite or fmShareExclusive);
+  CommitFile(Output, TempName, FileName);
+  finally Output.Free; if FileExists(TempName) then DeleteFile(TempName); end;
 end;
 
 class function TNeuralNet.Load(const FileName: string): TNeuralNet;

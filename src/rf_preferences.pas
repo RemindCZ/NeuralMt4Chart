@@ -1,6 +1,6 @@
 unit rf_preferences;
 
-{$mode objfpc}{$H+}
+{$mode objfpc}{$H+}{$codepage utf8}
 
 interface
 
