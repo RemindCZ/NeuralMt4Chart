@@ -63,7 +63,7 @@ Formát REMIND-NN-3 ukládá váhy binárně s kontrolním součtem a atomickou 
 
 V záložce **Test mimo učení** nejprve použij **Najít práh na validaci**, potom **Vyhodnotit test**. Ruční ladění podle již zobrazeného testu ruší jeho nezávislost. [Přehled úprav a formátu souborů](docs/REVIEW-CHANGES.txt).
 
-GitHub Actions ověřuje CPU sestavení s Lazarem 1.6.2 a 3.0. Lokální GPU sada se spouští `bin/core_tests.exe --gpu --require-binary` z kořene projektu.
+GitHub Actions ověřuje CPU sestavení s Lazarem 3.0. Kompatibilita s Lazarem 1.6.2 / FPC 3.0.0 je ověřena místním Win32 sestavením; jeho archivní instalátor ze SourceForge není závislostí CI. Lokální GPU sada se spouští `bin/core_tests.exe --gpu --require-binary` z kořene projektu.
 
 ## Zdroje a autorství
 

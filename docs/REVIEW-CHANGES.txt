@@ -105,6 +105,8 @@ Nejde o univerzální benchmark; záleží na sestavení, GPU a disku.
 GUI smoke: učení, kalibrace, test, export, topologie, F8, 150% měřítko
 i souběžné obnovování místního živého můstku. Viz GUI-review-*.txt.
 
-CI .github/workflows/pascal.yml instaluje konkrétní Lazarus 1.6.2 a 3.0
-na windows-2022 a spouští build.ps1 -Tests -DebugBuild. Akce jsou připnuté
-na ověřené SHA. GPU testy vyžadují skutečnou NVIDIA GPU a běží lokálně.
+CI .github/workflows/pascal.yml instaluje Lazarus 3.0 na windows-2022
+a spouští build.ps1 -Tests -DebugBuild. Akce jsou připnuté na ověřené SHA.
+Archivní instalátor 1.6.2 při ověření uvázl na stahování ze SourceForge;
+starší FPC 3.0.0 se proto ověřuje místním Win32 sestavením. Instalační krok
+CI má vlastní časový limit. GPU testy vyžadují NVIDIA GPU a běží lokálně.
