@@ -10,6 +10,8 @@ const
   FeatureCount = 5;
   MaxPopulation = 32;
   FeatureVersion = 1;
+  WindowFeatureCount = 9;
+  MaxWindowSize = 1024;
   MaxHiddenLayers = 32;
   MaxLayerNeurons = 512;
 
@@ -25,6 +27,7 @@ type
   end;
   TLayerSpecs = array[0..MaxHiddenLayers - 1] of TLayerSpec;
   TDataSplit = (dsTrain, dsValidation, dsTest);
+  TInputMode = (imReturns, imPriceWindow);
   TGenome = record
     ID, ParentID, Generation, WindowSize, HiddenSize: Integer;
     Kind: TNetKind;
@@ -33,6 +36,7 @@ type
     LayerCount: Integer;
     Layers: TLayerSpecs;
     UseGPU: Boolean;
+    InputMode: TInputMode;
   end;
   TRandomStream = class
   private
@@ -58,6 +62,7 @@ type
   TRunConfig = record
     Population, Workers, Generations, EpochsPerGeneration, SamplesPerEpoch: Integer;
     WindowSize, HiddenSize, Horizon: Integer;
+    InputMode: TInputMode;
     ChampionPasses: Integer;
     Seed: LongWord;
     Rate, Mutation: Double;
@@ -76,9 +81,16 @@ type
     LossHistory, ValidationHistory: TVector;
     Champion: TGenome;
     ChampionMetrics: TMetrics;
+    WindowOrigin, WindowSize, WindowHorizon, WindowModelID: Integer;
+    WindowMode: TInputMode;
+    WindowPrediction, WindowTarget: Double;
+    WindowInputs: TVector;
   end;
 
 function DefaultRunConfig: TRunConfig;
+function InputFeatures(Mode: TInputMode): Integer;
+function FeatureName(Mode: TInputMode; Index: Integer): string;
+function InputModeName(Mode: TInputMode): string;
 function KindName(K: TNetKind): string;
 function LayerKindName(K: TLayerKind): string;
 function ActivationName(A: TActivation): string;
@@ -95,6 +107,25 @@ function Finite(X: Double): Boolean;
 function Clamp(X, Lo, Hi: Double): Double;
 
 implementation
+
+function InputFeatures(Mode: TInputMode): Integer;
+begin
+  if Mode = imPriceWindow then Result := WindowFeatureCount else Result := FeatureCount;
+end;
+
+function FeatureName(Mode: TInputMode; Index: Integer): string;
+const OldNames: array[0..4] of string = ('log C', 'body', 'range', 'd VOL', 'C pos.');
+  WindowNames: array[0..8] of string = ('OPEN', 'HIGH', 'LOW', 'CLOSE', 'sin hod', 'cos hod', 'sin den', 'cos den', 'log VOL');
+begin
+  if Mode = imPriceWindow then Result := WindowNames[Index mod WindowFeatureCount]
+  else Result := OldNames[Index mod FeatureCount];
+end;
+
+function InputModeName(Mode: TInputMode): string;
+begin
+  if Mode = imPriceWindow then Result := 'Posuvné OHLC okno / cena OHLC4'
+  else Result := 'Výnosové příznaky / close';
+end;
 
 constructor TRandomStream.Create(ASeed: LongWord);
 begin
@@ -128,9 +159,10 @@ begin
   Result.Generations := 12;
   Result.EpochsPerGeneration := 3;
   Result.SamplesPerEpoch := 128;
-  Result.WindowSize := 24;
+  Result.WindowSize := 250;
+  Result.InputMode := imPriceWindow;
   Result.HiddenSize := 12;
-  Result.Horizon := 1;
+  Result.Horizon := 13;
   Result.ChampionPasses := 5;
   Result.Seed := 2015;
   Result.Rate := 0.003;
@@ -194,6 +226,7 @@ var X, Y: TGenome; I: Integer;
 begin
   X := EffectiveGenome(A); Y := EffectiveGenome(B);
   Result := (A.Kind = B.Kind) and (A.WindowSize = B.WindowSize) and
+    (A.InputMode = B.InputMode) and
     (X.UseGPU = Y.UseGPU) and (X.LayerCount = Y.LayerCount);
   if not Result then Exit;
   for I := 0 to X.LayerCount - 1 do
@@ -227,7 +260,9 @@ begin
   S := EffectiveGenome(G);
   if (S.LayerCount < 1) or (S.LayerCount > MaxHiddenLayers) then
     raise Exception.CreateFmt('Hidden layer count must be between 1 and %d.', [MaxHiddenLayers]);
-  InputWidth := FeatureCount; if FlattenedInput(G) then InputWidth := InputWidth * G.WindowSize;
+  if (Ord(G.InputMode) < 0) or (Ord(G.InputMode) > Ord(High(TInputMode))) then
+    raise Exception.Create('Invalid input encoding');
+  InputWidth := InputFeatures(G.InputMode); if FlattenedInput(G) then InputWidth := InputWidth * G.WindowSize;
   Parameters := 0;
   for I := 0 to S.LayerCount - 1 do with S.Layers[I] do begin
     if (Neurons < 1) or (Neurons > MaxLayerNeurons) or

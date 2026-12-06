@@ -40,13 +40,13 @@ begin
   SetLength(Result.Equity, 0); SetLength(Result.Predicted, 0); SetLength(Result.Actual, 0);
   if Assigned(Rows) then begin
     Rows.Clear;
-    Rows.Add('signal_time;entry_time;exit_time;forecast_log_return;actual_log_return;side;entry_open;exit_close;cost_bps;equity');
+    Rows.Add('signal_time;entry_time;exit_time;forecast_log_return;actual_log_return;side;entry_open;exit_close;cost_bps;equity;input_mode;window_bars;horizon_bars;threshold_bps;model_id');
   end;
   I := A; N := 0; Equity := 1; Peak := 1;
   { Signal po uzavreni svicky, vstup az na dalsim open. Stroj casu zatim nekompiluje. }
   while I <= B do begin
-    Data.Sample(I, Net.Genome.WindowSize, Net.Horizon, Net.PriceScale, Net.VolumeScale, X, Y);
-    P := Net.Predict(X); Forecast := P * Net.PriceScale; Side := 0;
+    Net.Sample(Data, I, X, Y);
+    P := Net.Predict(X); Forecast := Net.OutputReturn(Data, I, P); Side := 0;
     if Forecast * 10000 > CostBps + ThresholdBps then Side := 1;
     if Forecast * 10000 < -CostBps - ThresholdBps then Side := -1;
     ExecReturn := Data.Bars[I + Net.Horizon].Close / Data.Bars[I + 1].Open - 1;
@@ -56,14 +56,15 @@ begin
     Result.MaxDrawdown := Max(Result.MaxDrawdown, 100 * (Peak - Equity) / Peak);
     SetLength(Result.Equity, N + 1); SetLength(Result.Predicted, N + 1); SetLength(Result.Actual, N + 1);
     Result.Equity[N] := 10000 * Equity;
-    Result.Predicted[N] := Forecast * 10000; Result.Actual[N] := Y * Net.PriceScale * 10000;
+    Result.Predicted[N] := Forecast * 10000; Result.Actual[N] := Net.OutputReturn(Data, I, Y) * 10000;
     if Assigned(Rows) then Rows.Add(
       FormatDateTime('yyyy-mm-dd hh:nn:ss', Data.Bars[I].Time) + ';' +
       FormatDateTime('yyyy-mm-dd hh:nn:ss', Data.Bars[I + 1].Time) + ';' +
       FormatDateTime('yyyy-mm-dd hh:nn:ss', Data.Bars[I + Net.Horizon].Time) + ';' +
-      RealText(Forecast) + ';' + RealText(Y * Net.PriceScale) + ';' + IntToStr(Side) + ';' +
+      RealText(Forecast) + ';' + RealText(Net.OutputReturn(Data, I, Y)) + ';' + IntToStr(Side) + ';' +
       RealText(Data.Bars[I + 1].Open) + ';' + RealText(Data.Bars[I + Net.Horizon].Close) + ';' +
-      RealText(CostBps) + ';' + RealText(10000 * Equity));
+      RealText(CostBps) + ';' + RealText(10000 * Equity) + ';' + IntToStr(Ord(Net.Genome.InputMode)) + ';' +
+      IntToStr(Net.Genome.WindowSize) + ';' + IntToStr(Net.Horizon) + ';' + RealText(ThresholdBps) + ';' + IntToStr(Net.Genome.ID));
     Inc(N); Inc(I, Net.Horizon); { No overlapping capital allocations. }
   end;
   Result.NetPercent := (Equity - 1) * 100;
@@ -85,8 +86,8 @@ begin
   N := (B-A) div Net.Horizon + 1; SetLength(Forecasts,N); SetLength(Returns,N);
   I := A; FlatThreshold := 0;
   for J := 0 to N-1 do begin
-    Data.Sample(I,Net.Genome.WindowSize,Net.Horizon,Net.PriceScale,Net.VolumeScale,X,Y);
-    P := Net.Predict(X)*Net.PriceScale*10000;
+    Net.Sample(Data,I,X,Y);
+    P := Net.OutputReturn(Data,I,Net.Predict(X))*10000;
     if not Finite(P) or (Abs(P)>1e8) then raise Exception.Create('Prediction outside calibration range');
     Forecasts[J] := P; FlatThreshold := Max(FlatThreshold,Abs(P)-CostBps);
     Returns[J] := Data.Bars[I+Net.Horizon].Close/Data.Bars[I+1].Open-1;

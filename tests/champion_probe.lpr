@@ -14,7 +14,7 @@ begin
     if FileExists(Folder+'summary.ini') then raise Exception.Create('Choose a new report directory');
     ForceDirectories(Folder); Data:=TMarketData.Create; Data.LoadCSV(ParamStr(1));
     C:=DefaultRunConfig; C.Population:=4; C.Workers:=2; C.Generations:=1;
-    C.EpochsPerGeneration:=2; C.SamplesPerEpoch:=128; C.WindowSize:=96; C.Horizon:=24;
+    C.EpochsPerGeneration:=2; C.SamplesPerEpoch:=128; C.WindowSize:=250; C.Horizon:=13;
     C.CustomTopology:=True; C.TopologyMutation:=False; C.TopologyGPU:=ParamStr(3)='gpu';
     C.LayerCount:=3; C.ChampionPasses:=3;
     for I:=0 to 2 do begin C.Layers[I].Kind:=lkLSTM; C.Layers[I].Activation:=acTanh; end;
@@ -37,13 +37,13 @@ begin
       raise Exception.Create('Selection/full validation mismatch');
     Holdout:=Evaluate(Net,Data,dsTest,0);
     Net.Save(Folder+'champion.rnn'); Loaded:=TNeuralNet.Load(Folder+'champion.rnn');
-    Data.Sample(High(Data.Bars),Net.Genome.WindowSize,Net.Horizon,Net.PriceScale,Net.VolumeScale,X,Y);
+    Net.Sample(Data,High(Data.Bars),X,Y);
     P:=Net.Predict(X); if Abs(P-Loaded.Predict(X))>1e-7 then raise Exception.Create('Checkpoint mismatch');
     ExportMT5(Net,Folder+'NeuralMt4Chart_BTCUSD_H1.mq5',pmEMA,20);
     ExportMT5(Net,Folder+'portable-99.mqh',pmEMA,20,True);
     Rows:=TStringList.Create; Rows.Add(RealText(P));
     for I:=0 to High(X) do Rows[0]:=Rows[0]+';'+RealText(X[I]); Rows.SaveToFile(Folder+'portable-99.csv');
-    Curve:=SmoothCurve(ProjectCurve(Data.Bars,High(Data.Bars),Net.Horizon,20,pmEMA,P*Net.PriceScale));
+    Curve:=SmoothCurve(ProjectCurve(Data.Bars,High(Data.Bars),Net.Horizon,20,pmEMA,Net.OutputReturn(Data,High(Data.Bars),P)));
     Rows.Clear; Rows.Add('future_bar;EMA20_projection');
     for I:=0 to High(Curve) do Rows.Add(RealText(I/8.0)+';'+RealText(Curve[I]));
     Rows.SaveToFile(Folder+'ma-projection.csv');
@@ -54,6 +54,9 @@ begin
     Report.WriteInteger('Champion','BestCompletePass',Net.FullTrainingPasses);
     Report.WriteInteger('Champion','TrainingSamplesPerPass',Net.FullTrainingSamples);
     Report.WriteString('Champion','Topology',TopologyText(Net.Genome));
+    Report.WriteString('Champion','InputMode',InputModeName(Net.Genome.InputMode));
+    Report.WriteInteger('Champion','Window',Net.Genome.WindowSize);
+    Report.WriteInteger('Champion','Horizon',Net.Horizon);
     Report.WriteInteger('Validation','Samples',M.Count); Report.WriteString('Validation','MSE',RealText(M.MSE));
     Report.WriteString('Validation','SkillPercent',RealText(M.Skill*100));
     Report.WriteInteger('Holdout','Samples',Holdout.Count); Report.WriteString('Holdout','MSE',RealText(Holdout.MSE));

@@ -22,6 +22,7 @@ type
     FChampion: TGenome;
     FHasChampion, FLoading, FLocked: Boolean;
     FWindow: Integer;
+    FInputMode: TInputMode;
     procedure UpdateGrid;
     procedure LoadLayer(Row: Integer);
     procedure SelectCell(Sender: TObject; ACol, ARow: Integer; var CanSelect: Boolean);
@@ -38,6 +39,7 @@ type
     procedure SetChampion(const G: TGenome; ActualParameters: Integer);
     procedure ClearChampion;
     procedure SetWindow(Value: Integer);
+    procedure SetInputMode(Value: TInputMode);
     procedure SetLocked(Value: Boolean);
     procedure WriteConfig(var Cfg: TRunConfig);
     procedure Preferences(F: TIniFile; SaveIt: Boolean);
@@ -45,6 +47,7 @@ type
     function UsesCustom: Boolean;
     property View: TTopologyView read FView;
     property WindowSize: Integer read FWindow;
+    property InputMode: TInputMode read FInputMode;
   end;
 
 implementation
@@ -62,7 +65,7 @@ var TopBar, Bottom, RightSide: TPanel; EditScroll: TScrollBox; L: TLabel; B: TBu
     B.SetBounds(X,Y,W,27); B.Tag := TagValue; B.OnClick := @Operation; end;
 begin
   inherited Create(AOwner); BevelOuter := bvNone; FConfig := DefaultRunConfig;
-  FWindow := FConfig.WindowSize; FLoading := True;
+  FInputMode := FConfig.InputMode; FWindow := FConfig.WindowSize; FLoading := True;
   EditScroll := TScrollBox.Create(Self); EditScroll.Parent := Self; EditScroll.Align := alLeft;
   EditScroll.Width := 342; EditScroll.BorderStyle := bsNone; EditScroll.HorzScrollBar.Visible := False;
   FEditPanel := TPanel.Create(Self); FEditPanel.Parent := EditScroll; FEditPanel.Align := alTop;
@@ -120,6 +123,9 @@ begin FLocked := Value; FEditPanel.Enabled := not Value; end;
 
 procedure TTopologyEditor.SetWindow(Value: Integer);
 begin if Value = FWindow then Exit; FWindow := Value; RefreshView; end;
+
+procedure TTopologyEditor.SetInputMode(Value: TInputMode);
+begin if Value = FInputMode then Exit; FInputMode := Value; RefreshView; end;
 
 procedure TTopologyEditor.UpdateGrid;
 var I: Integer;
@@ -186,7 +192,7 @@ begin
   Cfg.CustomTopology := FCustom.Checked; Cfg.TopologyMutation := FMutate.Checked; Cfg.TopologyGPU := FGPU.Checked;
   Cfg.LayerCount := FConfig.LayerCount; Cfg.Layers := FConfig.Layers;
   if Cfg.CustomTopology then begin
-    FillChar(G,SizeOf(G),0); G.Kind := nkStack; G.WindowSize := Cfg.WindowSize;
+    FillChar(G,SizeOf(G),0); G.Kind := nkStack; G.WindowSize := Cfg.WindowSize; G.InputMode := Cfg.InputMode;
     G.LayerCount := Cfg.LayerCount; G.Layers := Cfg.Layers; G.UseGPU := Cfg.TopologyGPU; ValidateTopology(G);
   end;
 end;
@@ -200,7 +206,7 @@ begin
     'Mutace mění vrstvy, velikosti, typy i délku okna; nová architektura začíná s novými vahami.',[FConfig.LayerCount]);
   if (FSource.ItemIndex=0) and FHasChampion then begin G := FChampion; Title := Format('ŠAMPIÓN #%d / GENERACE %d',[G.ID,G.Generation]); end
   else begin
-    FillChar(G,SizeOf(G),0); G.Kind := nkStack; G.WindowSize := FWindow;
+    FillChar(G,SizeOf(G),0); G.Kind := nkStack; G.WindowSize := FWindow; G.InputMode := FInputMode;
     G.LayerCount := FConfig.LayerCount; G.Layers := FConfig.Layers; G.UseGPU := FGPU.Checked;
     Title := 'NÁVRH / VÝCHOZÍ TOPOLOGIE';
     if FSource.ItemIndex=0 then Title := Title + ' / ŠAMPIÓN ZATÍM NENÍ';
@@ -243,7 +249,7 @@ begin
   if FLocked or not FHasChampion then Exit;
   FLoading := True; FConfig.LayerCount := FChampion.LayerCount; FConfig.Layers := FChampion.Layers;
   FCustom.Checked := True; FGPU.Checked := FChampion.UseGPU;
-  FWindow := FChampion.WindowSize;
+  FWindow := FChampion.WindowSize; FInputMode := FChampion.InputMode;
   UpdateGrid; FGrid.Row := 1; LoadLayer(1); FLoading := False; RefreshView;
   if Assigned(OnChampionCopied) then OnChampionCopied(Self);
 end;

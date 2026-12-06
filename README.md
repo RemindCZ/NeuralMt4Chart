@@ -18,6 +18,7 @@ Původní projekt NeuralMt4Chart a jeho koncepce jsou dílem Tomáše Běláka /
 - Import CSV a MT4 HST, chronologicky oddělený trénink, validace a test.
 - Živý přísun z MetaTraderu 5 přes místní datový můstek.
 - Historické přepočty modelu, aktuální predikce, přehrávání historie a posuvné vstupní okno.
+- Cenové okno 4–1024 svíček: OHLC, cyklický čas a objem; chronologické učení a živý pohled na zpracovávaný vzorek.
 - Samostatné plovoucí okno F8 s cílovou cenou, mapou vstupů a minutovou stopou odhadů.
 - Binární uložení modelu, export výsledků a test mimo učení s náklady.
 - Výběr prahu na validační části a jeho pevné použití na testovacích datech.
@@ -51,11 +52,23 @@ Ověřené toolchainy: Lazarus 1.6.2 / FPC 3.0.0 pro Win32 a Lazarus 3.0RC1 / FP
 
 ## Význam výsledků
 
-Historická křivka je zpětný přepočet současného modelu, nikoli archiv tehdejších předpovědí. Model odhaduje jeden cílový výnos/close. Krátký přiložený test skutečných dat ověřuje funkčnost integrace; nepřekonal cenovou baseline. Metodika a omezení jsou popsány v [návodu](docs/README.txt).
+Historická křivka je zpětný přepočet současného modelu, nikoli archiv tehdejších předpovědí. Cenové okno odhaduje OHLC4 cílové svíčky; původní režim odhaduje výnos/close. Krátký kontrolní trénink cenového okna na skutečných datech nepřekonal cenovou baseline. Metodika a omezení jsou popsány v [návodu](docs/README.txt).
+
+## Posuvné cenové okno
+
+V poli **Vstupní okno a cíl učení** zvol **Posuvné OHLC okno / OHLC4**. Výchozí nový experiment má 250 svíček a horizont 13. Okno se posouvá po jedné svíčce od nejstarších dat k novějším, pokračuje mezi epochami a po konci tréninkového oddílu začne znovu. **Oken / epochu** určuje délku evolučního úseku; plné průchody šampióna vždy zahrnují všechna použitelná tréninková okna.
+
+Každá svíčka předá devět vstupů: open, high, low, close, sinus/kosinus denního času, sinus/kosinus dne v týdnu a logaritmický objem. Ceny se škálují pouze podle minima a maxima právě dostupného okna, s rezervou 10 % rozsahu na obou stranách. Cílem je `(open + high + low + close) / 4` svíčky za horizontem. Budoucí cena se do normalizace nedostane a cíl se neořezává na rozsah okna.
+
+Karta **Posuvné okno / učení** sleduje pracovní síť: zelený rám vymezuje vstup, žlutá ukazuje odhad před úpravou vah a bílý kříž skutečný tréninkový cíl. Mapa pod grafem obsahuje skutečné vstupy sítě. Přepínač **Sledovat zpracovávané okno** zastaví pouze sledování, nikoli učení. Zobrazení se obnovuje po skupinách oken, aby nebrzdilo výpočet. Stejné vstupy používají historie, živý přísun, F8 i export do MT5.
+
+Starší `.rnn` si zachovávají pět původních příznaků a původní cíl. Pro převod na nový vstup je nutné vytrénovat nový model. Uložený model sám určuje svůj režim, nezávisle na nastavení příštího experimentu.
+
+![Posuvné okno během učení](docs/preview-window.jpg)
 
 ## Šampión, budoucí MA a MT5
 
-Nastav **Plné průchody šampióna**. Po evoluci se vítězná topologie učí nad každým použitelným oknem tréninkového oddílu, v promíchaném pořadí bez vynechání či opakování uvnitř průchodu. Z dokončených průchodů se ponechá model s nejnižší MSE na celé validaci. Testovací oddíl do učení ani výběru nevstupuje. Pro již načtenou síť použij **Experiment → Dotrénovat aktuálního šampióna**. Data zůstávají v paměti, dávky jsou omezené; velikost historie omezuje dostupná RAM, nikoli nastavení Vzorků/epochu.
+Nastav **Plné průchody šampióna**. Po evoluci se vítězná topologie učí nad každým použitelným oknem tréninkového oddílu bez vynechání či opakování uvnitř průchodu. Cenové okno postupuje chronologicky; původní výnosový režim pořadí promíchává. Z dokončených průchodů se ponechá model s nejnižší MSE na celé validaci. Testovací oddíl do učení ani výběru nevstupuje. Pro již načtenou síť použij **Experiment → Dotrénovat aktuálního šampióna**. Data zůstávají v paměti, dávky jsou omezené; velikost historie omezuje dostupná RAM, nikoli nastavení Oken/epochu.
 
 V **Predikce / LIVE** přepni **Cenový cíl / MA SMA / MA EMA** a nastav periodu. Zelená ukazuje skutečnou MA; žlutá její budoucí projekci. Síť nadále odhaduje cenu na konci horizontu. Mezi dnešním close a tímto bodem je log-lineární cenový scénář, z něhož se počítá MA spolu se skutečnými historickými cenami. Hladká kubická interpolace prochází těmito body bez překmitů. Nejde o samostatně naučený vícebodový výstup MA ani interval spolehlivosti. Stejná křivka je v okně F8.
 
@@ -63,7 +76,7 @@ V **Predikce / LIVE** přepni **Cenový cíl / MA SMA / MA EMA** a nastav period
 
 `IncludeCurrentBar` zapíná průběžný přepočet vznikající svíčky. Vypnutá volba drží poslední uzavřenou svíčku. Historická modrá linka je přepočet současným modelem; budoucí žlutá křivka se mění s novým vstupem. `Instance` musí být odlišné pro více kopií indikátoru v jednom grafu. Časy budoucích bodů jsou odvozené z periody grafu a nepředpovídají uzavírky trhu. Indikátor neodesílá obchodní příkazy. Mechanika přepočtu: [MQL5 OnCalculate](https://www.mql5.com/en/docs/event_handlers/oncalculate).
 
-Výchozí objem je `TICKVOL`. `UseRealVolume` zapni pro model trénovaný na reálném objemu.
+Výchozí objem je `TICKVOL`. `UseRealVolume` zapni pro model trénovaný na reálném objemu. `ShowSlidingWindow` zobrazí vstupní obdélník a cílový bod; při nových datech se posouvají s výpočtem. Nový cenový model má stejnou lokální normalizaci a OHLC4 cíl jako Lazarus.
 
 ![Projekce EMA ve plovoucím detailu](docs/preview-ma.png)
 

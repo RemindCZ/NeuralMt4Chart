@@ -33,7 +33,8 @@ end;
 procedure ExportMT5(Net: TNeuralNet; const FileName: string;
   Mode: TProjectionMode; Period: Integer; CoreOnly: Boolean);
 var S: TStringList; W: TVector; G: TGenome; I, J, Width, Offset, H, R, Gates: Integer;
-  Kinds, Widths, Inputs, Bases, Acts, Line, Payload, TempName, Symbol, Timeframe, Source: string;
+  Kinds, Widths, Inputs, Bases, Acts, Line, TempName, Symbol, Timeframe, Source: string;
+  Payload: UTF8String;
   At: Integer; Output: TFileStream;
   procedure Append(var List: string; Value: Integer);
   begin if List <> '' then List := List + ','; List := List + IntToStr(Value); end;
@@ -48,6 +49,9 @@ begin
     S.Add('// Full training passes: ' + IntToStr(Net.FullTrainingPasses) +
       '; samples in each complete pass: ' + IntToStr(Net.FullTrainingSamples));
     S.Add('// MA is derived from a log-linear price scenario ending at the NN horizon target.');
+    Define('NNInputMode', IntToStr(Ord(G.InputMode)));
+    Define('NNFeatureCount', IntToStr(InputFeatures(G.InputMode)));
+    S.Add('// Input: ' + InputModeName(G.InputMode));
     Define('NNLayers', IntToStr(G.LayerCount)); Define('NNWindow', IntToStr(G.WindowSize));
     Define('NNHorizon', IntToStr(Net.Horizon)); Define('NNChampion', IntToStr(G.ID));
     Define('NNGPU', LowerCase(BoolToStr(Net.IsGPU, True)));
@@ -69,7 +73,7 @@ begin
       pmEMA: Define('NNDefaultMode', 'EMAProjection');
     end;
     Define('NNDefaultPeriod', IntToStr(Period));
-    Width := FeatureCount; if FlattenedInput(G) then Width := Width * G.WindowSize;
+    Width := InputFeatures(G.InputMode); if FlattenedInput(G) then Width := Width * G.WindowSize;
     Offset := 0; Kinds := ''; Widths := ''; Inputs := ''; Bases := ''; Acts := '';
     for I := 0 to G.LayerCount - 1 do begin
       H := G.Layers[I].Neurons; R := H; if G.Layers[I].Kind = lkDense then R := 0;
@@ -97,7 +101,7 @@ begin
       S.Add(Line);
     end;
     S.Add('};'); Core(S); if not CoreOnly then Indicator(S);
-    Payload := S.Text; TempName := TransactionName(FileName); Output := TFileStream.Create(TempName, fmCreate);
+    Payload := UTF8Encode(S.Text); TempName := TransactionName(FileName); Output := TFileStream.Create(TempName, fmCreate);
     if Length(Payload) > 0 then Output.WriteBuffer(Payload[1], Length(Payload));
     CommitFile(Output, TempName, FileName);
   finally

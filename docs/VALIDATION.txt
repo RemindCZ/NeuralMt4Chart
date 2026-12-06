@@ -148,3 +148,45 @@ Výhoda proti nulovému výnosu je malá; nejde o doklad ziskovosti.
 Reprodukovatelný integrační program: tests/champion_probe.lpr.
 Grafický detail ověřen nad tímto modelem, EMA(20), budoucí horizont 24,
 skutečná MA, projekce, historické přepočty a 96 × 5 vstupní mapa.
+
+OVĚŘENÍ ÚPRAV 0.9.3
+Win64 FPC 3.2.2: 277 kontrol v kontrolním i release sestavení.
+Win32 Lazarus 1.6.2 / FPC 3.0.0: 277 kontrol v release sestavení.
+RTX 3060 / CUDA DLL 20300 s binární ABI: 360 kontrol.
+Numerické gradienty původního i devítipříznakového vstupu, všechny CPU
+topologie, GPU učení/kopie/uložení, délka okna 1024, kompatibilita modelů.
+Změna budoucích svíček ani svíček před oknem nemění jeho vstupy či měřítko.
+Posun o jednu svíčku zahodí nejstarší a přidá novou. OHLC4 cíl smí opustit
+rozsah okna; plochá cena a nulový objem mají konečné vstupy. Živý vstup
+nepotřebuje budoucí cílovou cenu. Epochy pokračují v chronologickém pořadí.
+MSE se nezávisle přepočítává po převodu do společných výnosových jednotek.
+CSV kontroluje vstupní režim, délku okna, horizont a použitý práh.
+
+Přenosný exportovaný MQL výpočet: 660 kontrol, 20 CPU a 10 GPU modelů,
+původní i cenový vstup. Test vychází ze surových OHLC, času a objemu:
+shoda všech normalizovaných vstupů a dekódování cíle do 1e-10,
+maximální rozdíl inference CPU 2.3e-16, GPU 6.8e-8.
+Export používá UTF-8 také v konzolovém programu bez LCL.
+Samostatný cenový indikátor zkompilován MetaEditorem: 0 chyb, 0 varování.
+
+BTCUSD H1, 16 804 svíček, 2025-01-01 až 2026-12-05:
+4 jedinci, 1 generace, 2 evoluční epochy po 128 oknech, LSTM 8/5/3 GPU,
+okno 250, horizont 13, 3 úplné chronologické průchody po 9 819 oknech.
+183 s včetně validace, uložení/načtení, MA a samostatného MT5 exportu.
+Vybrán checkpoint po třetím úplném průchodu, ověřen úplný počet validace.
+Validace: 3 098 oken, MSE 34.0109724065, skill -309.544153 %.
+Test: 3 098 oken, MSE 57.1218833308, skill -302.405497 %.
+Tento krátký integrační běh nepřekonal baseline. Parametry nebyly laděny
+podle testu; výsledky nedokládají predikční výhodu ani obchodní ziskovost.
+Reprodukce: tests/champion_probe.lpr, argumenty CSV, výstupní složka, gpu.
+Původní CSV zachováno beze změny, SHA256:
+6625828b0aaff2674376d0c7b047d84889bc338e216c364cc72bc04813947dbd
+
+Ruční GUI kontrola na stejném CSV: nové 250svíčkové vstupy, animované
+tréninkové okno, pauza/pokračování v plném průchodu, devět řad vstupní
+matice, celé okno v F8, holdout a ukončení bez výjimky.
+Snímek pracovní sítě během pauzy: preview-window.jpg.
+Obě finální EXE navíc dokončila --smoke --prediction-window nad stejným
+CSV s EMA(20): kalibrace jen na validaci, holdout, F8, uložení modelu
+a vykreslení přesné topologie. Graf i síť mají 163 parametrů; běhy skončily
+bez výjimky a bez obchodních příkazů. Zdrojová data zůstala beze změny.

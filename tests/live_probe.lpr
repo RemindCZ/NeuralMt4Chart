@@ -42,9 +42,9 @@ begin
         if Data.Bars[High(Data.Bars)].Time < Bridge.Quote.CurrentBar.Time - 0.5/86400 then
           SetLength(Data.Bars, Length(Data.Bars)+1);
         Data.Bars[High(Data.Bars)] := Bridge.Quote.CurrentBar;
-        Data.Sample(High(Data.Bars), Model.Genome.WindowSize, Model.Horizon, Model.PriceScale, Model.VolumeScale, X, Y);
+        Model.Sample(Data, High(Data.Bars), X, Y);
         Started := GetTickCount64;
-        Forecast := Data.Bars[High(Data.Bars)].Close*Exp(Clamp(Model.Predict(X)*Model.PriceScale,-20,20));
+        Forecast := Data.Bars[High(Data.Bars)].Close*Exp(Clamp(Model.OutputReturn(Data,High(Data.Bars),Model.Predict(X)),-20,20));
         if not Finite(Forecast) or (Forecast <= 0) then raise Exception.Create('Invalid live prediction');
         Rows.Add(FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now)+';'+FormatDateTime('yyyy-mm-dd hh:nn:ss',Bridge.Quote.CurrentBar.Time)+';'+
           RealText(Bridge.Quote.Bid)+';'+RealText(Bridge.Quote.Ask)+';'+RealText(Bridge.Quote.TickAgeSeconds)+';'+RealText(Forecast)+';'+IntToStr(GetTickCount64-Started));

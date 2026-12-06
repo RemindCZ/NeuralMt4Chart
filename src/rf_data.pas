@@ -12,6 +12,10 @@ type
     Open, High, Low, Close, Volume, Spread: Double;
   end;
   TBars = array of TBar;
+  TWindowScale = record
+    First, Last: Integer;
+    Low, High, Span, LogVolume: Double;
+  end;
   TMarketData = class
   private
     procedure CheckAndPrepare;
@@ -27,6 +31,9 @@ type
       out FirstIndex, LastIndex: Integer);
     procedure Sample(Index, WindowSize, Horizon: Integer; PScale, VScale: Double;
       out X: TVector; out Y: Double);
+    function WindowScale(Index, WindowSize: Integer): TWindowScale;
+    procedure SampleWindow(Index, WindowSize, Horizon: Integer; out X: TVector; out Y: Double);
+    function WindowOutputReturn(Index, WindowSize: Integer; Output: Double): Double;
     function ReturnAt(Index, Horizon: Integer): Double;
     function Fingerprint: string;
   end;
@@ -277,6 +284,59 @@ function TMarketData.Fingerprint: string;
 begin
   Result := Format('%s | %d | %s .. %s', [Name, Length(Bars),
     FormatDateTime('yyyy-mm-dd', Bars[0].Time), FormatDateTime('yyyy-mm-dd', Bars[High(Bars)].Time)]);
+end;
+
+function TMarketData.WindowScale(Index, WindowSize: Integer): TWindowScale;
+var I: Integer; RangeValue, Padding: Double;
+begin
+  if (WindowSize < 2) or (WindowSize > MaxWindowSize) or
+    (Index < WindowSize - 1) or (Index >= Length(Bars)) then
+    raise Exception.Create('Sliding window outside available history');
+  Result.First := Index - WindowSize + 1; Result.Last := Index;
+  Result.Low := Bars[Result.First].Low; Result.High := Bars[Result.First].High;
+  Result.LogVolume := 0;
+  for I := Result.First to Index do begin
+    Result.Low := Min(Result.Low, Bars[I].Low); Result.High := Max(Result.High, Bars[I].High);
+    Result.LogVolume := Max(Result.LogVolume, Ln(1 + Bars[I].Volume));
+  end;
+  RangeValue := Max(Result.High - Result.Low, Max(1e-12, Bars[Index].Close * 1e-6));
+  Padding := 0.1 * RangeValue;
+  Result.Low := Result.Low - Padding; Result.High := Result.High + Padding;
+  Result.Span := Result.High - Result.Low;
+  Result.LogVolume := Max(1.0, Result.LogVolume);
+end;
+
+procedure TMarketData.SampleWindow(Index, WindowSize, Horizon: Integer; out X: TVector; out Y: Double);
+var S: TWindowScale; I, J, K: Integer; HourAngle, DayAngle, Price: Double; B: TBar;
+begin
+  if Horizon < 1 then raise Exception.Create('Invalid window horizon');
+  S := WindowScale(Index, WindowSize);
+  SetLength(X, WindowSize * WindowFeatureCount);
+  for I := 0 to WindowSize - 1 do begin
+    J := S.First + I; K := I * WindowFeatureCount; B := Bars[J];
+    X[K] := (B.Open - S.Low) / S.Span; X[K+1] := (B.High - S.Low) / S.Span;
+    X[K+2] := (B.Low - S.Low) / S.Span; X[K+3] := (B.Close - S.Low) / S.Span;
+    HourAngle := 2 * Pi * (HourOf(B.Time) * 60 + MinuteOf(B.Time)) / 1440;
+    DayAngle := 2 * Pi * (DayOfWeek(B.Time) - 1) / 7;
+    X[K+4] := Sin(HourAngle); X[K+5] := Cos(HourAngle);
+    X[K+6] := Sin(DayAngle); X[K+7] := Cos(DayAngle);
+    X[K+8] := Ln(1 + B.Volume) / S.LogVolume;
+  end;
+  Y := 0;
+  if Index + Horizon < Length(Bars) then begin
+    B := Bars[Index + Horizon]; Price := (B.Open + B.High + B.Low + B.Close) / 4;
+    { Cil smi opustit okno. Orezat budoucnost by byl az prilis levny optimismus. }
+    Y := (Price - S.Low) / S.Span;
+  end;
+end;
+
+function TMarketData.WindowOutputReturn(Index, WindowSize: Integer; Output: Double): Double;
+var S: TWindowScale; Price: Double;
+begin
+  if not Finite(Output) then raise Exception.Create('Non-finite window prediction');
+  S := WindowScale(Index, WindowSize); Price := S.Low + Output * S.Span;
+  if not Finite(Price) then raise Exception.Create('Non-finite window price');
+  Result := Ln(Max(Price, Bars[Index].Close * 1e-12) / Bars[Index].Close);
 end;
 
 end.

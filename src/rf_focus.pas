@@ -16,6 +16,7 @@ type
     Symbol, PeriodName, Status, ModelName, ModelKey: string;
     Live, Fresh, Partial, HasForecast, Synthetic: Boolean;
     WindowSize, Horizon, PeriodSeconds: Integer;
+    InputMode: TInputMode;
     Bid, Ask, Price, Forecast, ReturnBP, TickAge: Double;
     OriginTime: TDateTime;
     CalculationMS: QWord;
@@ -148,10 +149,9 @@ begin
 end;
 
 procedure TPredictionView.Paint;
-const Names: array[0..4] of string = ('log C', 'body', 'range', 'd VOL', 'C pos.');
 var F: TPredictionFrame; W, H, Side, LeftX, RightX, TopY, BottomY, NowX: Double;
   Lo, Hi, Span, X, Y, X2, Y2, V, Angle, CX, CY, RowY, CellW, Mid, Size: Double;
-  I, J, N, First, HeatTop, Level, StartTrace: Integer;
+  I, J, N, First, HeatTop, Level, StartTrace, Features, RowStep: Integer;
   C, StatusColor: TColor; CaptionText, S, ChangeText: string;
   Points: array of TPoint; Trace: TObservedEstimates; ClockNow: QWord; TargetTime: TDateTime;
   function PX(Index: Integer): Double;
@@ -159,7 +159,7 @@ var F: TPredictionFrame; W, H, Side, LeftX, RightX, TopY, BottomY, NowX: Double;
   function PY(Value: Double): Double;
   begin Result := BottomY - (Value - Lo) * (BottomY - TopY) / Span; end;
 begin
-  F := FFrame; Trace := FTrace; { Stabilni snimek i pri prekresech behem vymeny modelu. }
+  F := FFrame; Features := InputFeatures(F.InputMode); Trace := FTrace; { Stabilni snimek i pri prekresech behem vymeny modelu. }
   Canvas.Brush.Color := Back; Canvas.FillRect(ClientRect);
   if (Width < 100) or (Height < 100) then Exit;
   FScale := Min(Width / 1080, Height / 670);
@@ -227,7 +227,8 @@ begin
 
   if F.HasForecast then begin
     TargetTime := F.OriginTime + (F.Horizon + 1) * F.PeriodSeconds / 86400;
-    Ink(Side + 18, 347, 'CÍL / CLOSE SVÍČKY', 10, Muted);
+    if FFrame.InputMode = imPriceWindow then Ink(Side + 18, 347, 'CÍL / OHLC4 SVÍČKY', 10, Muted)
+    else Ink(Side + 18, 347, 'CÍL / CLOSE SVÍČKY', 10, Muted);
     Ink(Side + 18, 365, FormatDateTime('dd.mm. hh:nn', TargetTime) + ' / čas dat', 15, Gold);
     Ink(Side + 18, 394, 'Vstup: ' + PriceText(F.Price), 12, Pale);
     S := 'uzavřená svíčka'; if F.Partial then S := 'vznikající svíčka';
@@ -239,7 +240,8 @@ begin
   end;
 
   LeftX := 83; RightX := Side - 26; TopY := 219;
-  BottomY := H - 215; if not ShowWindow then BottomY := H - 84;
+  BottomY := H - 215; if Features > 5 then BottomY := H - 245;
+  if not ShowWindow then BottomY := H - 84;
   NowX := LeftX + (RightX - LeftX) * 0.71;
   Ink(24, 185, '01  /  CENOVÁ TRAJEKTORIE', 11, Muted, True);
   N := Length(F.Bars); First := Max(0, N - Max(36, F.WindowSize + 8));
@@ -327,23 +329,26 @@ begin
   end else Ink(34, 250, 'Čekám na tržní data…', 18, Muted);
 
   if ShowWindow then begin
-    HeatTop := Round(H - 149);
+    HeatTop := Round(H - 149); RowStep := 17;
+    if Features > 5 then begin HeatTop := Round(H - 190); RowStep := 14; end;
     Ink(24, HeatTop - 15, '02  /  PAMĚŤ SÍTĚ', 11, Muted, True);
     Ink(225, HeatTop - 15, 'skutečné vstupy / čas →', 11, Muted);
     Ink(Side - 133, HeatTop - 15, '−', 12, DownColor); Ink(Side - 112, HeatTop - 15, '0', 12, Muted);
     Ink(Side - 92, HeatTop - 15, '+', 12, UpColor);
-    if (F.WindowSize > 0) and (Length(F.Inputs) = F.WindowSize * FeatureCount) then begin
+    if (F.WindowSize > 0) and (Length(F.Inputs) = F.WindowSize * Features) then begin
       CellW := (Side - 130) / F.WindowSize;
-      for J := 0 to FeatureCount - 1 do begin
-        RowY := HeatTop + 12 + J * 17;
-        Ink(24, RowY, Names[J], 11, Muted);
+      for J := 0 to Features - 1 do begin
+        RowY := HeatTop + 12 + J * RowStep;
+        Ink(24, RowY, FeatureName(F.InputMode, J), 11, Muted);
         for I := 0 to F.WindowSize - 1 do begin
-          V := F.Inputs[I * FeatureCount + J]; Level := Round(Clamp(Abs(V) / 3, 0, 1) * 145);
+          V := F.Inputs[I * Features + J];
+          if F.InputMode = imPriceWindow then begin if (J < 4) or (J = 8) then V := 2*V-1; end else V := V/3;
+          Level := Round(Clamp(Abs(V), 0, 1) * 145);
           if V >= 0 then C := RGBToColor(28 + Level div 5, 48 + Level, 49 + Level div 2)
           else C := RGBToColor(58 + Level, 38 + Level div 6, 51 + Level div 5);
           X := 83 + I * CellW; Block(X, RowY, X + Max(1, CellW - 2), RowY + 13, C);
         end;
-        V := F.Inputs[(F.WindowSize - 1) * FeatureCount + J];
+        V := F.Inputs[(F.WindowSize - 1) * Features + J];
         C := UpColor; if V < 0 then C := DownColor;
         Ink(Side - 41, RowY, SignedText(V), 10, C);
       end;

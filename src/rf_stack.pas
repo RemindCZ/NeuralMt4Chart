@@ -63,8 +63,8 @@ constructor TStackNetwork.Create(const G: TGenome);
 var S: TGenome; I, Width, Offset: Integer;
 begin
   inherited Create; ValidateTopology(G); S := EffectiveGenome(G);
-  FSteps := G.WindowSize; FInputs := FeatureCount;
-  if FlattenedInput(G) then begin FSteps := 1; FInputs := G.WindowSize * FeatureCount; end;
+  FSteps := G.WindowSize; FInputs := InputFeatures(G.InputMode);
+  if FlattenedInput(G) then begin FSteps := 1; FInputs := G.WindowSize * InputFeatures(G.InputMode); end;
   SetLength(FLayers, S.LayerCount); Width := FInputs; Offset := 0;
   for I := 0 to High(FLayers) do with FLayers[I] do begin
     Spec := S.Layers[I]; Inputs := Width; Outputs := Spec.Neurons;

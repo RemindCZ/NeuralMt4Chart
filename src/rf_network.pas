@@ -34,6 +34,8 @@ type
     function Gradient(const X: TVector; Target: Double; out Grad: TVector): Double;
     function Train(const X: TVector; Target: Double): Double;
     function TrainBatch(const X, Y: TVector; Count: Integer): Double;
+    procedure Sample(Data: TMarketData; Index: Integer; out X: TVector; out Y: Double);
+    function OutputReturn(Data: TMarketData; Index: Integer; Value: Double): Double;
     function IsGPU: Boolean;
     function Clone: TNeuralNet;
     function Descendant(const G: TGenome): TNeuralNet;
@@ -57,7 +59,7 @@ constructor TNeuralNet.Create(const G: TGenome);
 var Rng: TRandomStream; I, J, H, Base, GateCount: Integer; S: Double;
 begin
   inherited Create;
-  if (G.WindowSize < 2) or (G.WindowSize > 96) or
+  if (G.WindowSize < 2) or (G.WindowSize > MaxWindowSize) or
     ((G.Kind <> nkStack) and ((G.HiddenSize < 2) or (G.HiddenSize > 64))) or
     (G.Rate <= 0) or (G.Rate > 0.1) or
     (G.Momentum < 0) or (G.Momentum >= 1) then raise Exception.Create('Invalid network genome');
@@ -73,15 +75,15 @@ begin
     Exit;
   end;
   if G.Kind = nkLSTM then begin
-    FGpu := TLSTMModel.Create(G.WindowSize, G.HiddenSize, G.Seed);
+    FGpu := TLSTMModel.Create(G.WindowSize, G.HiddenSize, G.Seed, G.InputMode);
     Exit;
   end;
   H := G.HiddenSize;
   if G.Kind = nkBPN then begin
-    FInput := FeatureCount * G.WindowSize;
+    FInput := InputFeatures(Genome.InputMode) * G.WindowSize;
     FGateSize := H * FInput + H; FOut := FGateSize;
   end else begin
-    FInput := FeatureCount;
+    FInput := InputFeatures(Genome.InputMode);
     FGateSize := H * FInput + H * H + H;
     if G.Kind = nkGRU then FOut := 3 * FGateSize else FOut := FGateSize;
   end;
@@ -107,6 +109,18 @@ end;
 destructor TNeuralNet.Destroy;
 begin FStack.Free; FGpu.Free; inherited Destroy; end;
 
+procedure TNeuralNet.Sample(Data: TMarketData; Index: Integer; out X: TVector; out Y: Double);
+begin
+  if Genome.InputMode = imPriceWindow then Data.SampleWindow(Index, Genome.WindowSize, Horizon, X, Y)
+  else Data.Sample(Index, Genome.WindowSize, Horizon, PriceScale, VolumeScale, X, Y);
+end;
+
+function TNeuralNet.OutputReturn(Data: TMarketData; Index: Integer; Value: Double): Double;
+begin
+  if Genome.InputMode = imPriceWindow then Result := Data.WindowOutputReturn(Index, Genome.WindowSize, Value)
+  else Result := Value * PriceScale;
+end;
+
 function TNeuralNet.GetWeights: TVector;
 begin
   if Assigned(FGpu) and (Length(FWeights) = 0) then FWeights := FGpu.Parameters;
@@ -121,7 +135,7 @@ end;
 function TNeuralNet.BatchCapacity: Integer;
 begin
   Result := Max(1, Min(128, 8000000 div
-    (Genome.WindowSize * (FeatureCount + 12 * HiddenNeuronCount(Genome)))));
+    (Genome.WindowSize * (InputFeatures(Genome.InputMode) + 12 * HiddenNeuronCount(Genome)))));
 end;
 
 function TNeuralNet.PreviewWeights(Limit: Integer): TVector;
@@ -147,7 +161,7 @@ var H, T, I, J, O, Prev, Cur, WX, U, B: Integer; A: Double;
     end;
   end;
 begin
-  if Length(X) <> Genome.WindowSize * FeatureCount then raise Exception.Create('Network input shape mismatch');
+  if Length(X) <> Genome.WindowSize * InputFeatures(Genome.InputMode) then raise Exception.Create('Network input shape mismatch');
   H := Genome.HiddenSize;
   FillChar(FState[0], Length(FState) * SizeOf(Double), 0);
   if Genome.Kind = nkBPN then begin
@@ -293,7 +307,7 @@ end;
 function TNeuralNet.PredictBatch(const X: TVector; Count: Integer): TVector;
 var I, Width: Integer; One: TVector;
 begin
-  Width := Genome.WindowSize * FeatureCount;
+  Width := Genome.WindowSize * InputFeatures(Genome.InputMode);
   if (Count < 1) or (Int64(Count) * Width <> Length(X)) then
     raise Exception.Create('Invalid prediction batch shape');
   if Assigned(FGpu) then Exit(FGpu.PredictBatch(X, Count));
@@ -357,7 +371,8 @@ begin
   F := TIniFile.Create(Header); F.CacheUpdates := True;
   try
     F.WriteString('Network', 'Format', 'REMIND-NN-3');
-    F.WriteInteger('Network', 'FeatureVersion', FeatureVersion);
+    F.WriteInteger('Network', 'FeatureVersion', FeatureVersion + Ord(Genome.InputMode));
+    F.WriteString('Network', 'InputDescription', InputModeName(Genome.InputMode));
     F.WriteInteger('Network', 'Kind', Ord(Genome.Kind));
     F.WriteInteger('Network', 'Window', Genome.WindowSize);
     F.WriteInteger('Network', 'Hidden', Genome.HiddenSize);
@@ -405,12 +420,13 @@ begin
     if Binary then F := TIniFile.Create(Header) else F := TMemIniFile.Create(FileName);
     ModelFormat := F.ReadString('Network', 'Format', '');
     if ((ModelFormat <> 'REMIND-NN-1') and (ModelFormat <> 'REMIND-NN-2') and (ModelFormat <> 'REMIND-NN-3')) or
-      (F.ReadInteger('Network', 'FeatureVersion', 0) <> FeatureVersion) then
+      not (F.ReadInteger('Network', 'FeatureVersion', 0) in [1,2]) then
       raise Exception.Create('Unsupported model format');
     if Binary <> (ModelFormat = 'REMIND-NN-3') then raise Exception.Create('Checkpoint header/container mismatch');
     K := F.ReadInteger('Network', 'Kind', -1);
     if (K < 0) or (K > Ord(High(TNetKind))) then raise Exception.Create('Invalid model family');
     FillChar(G, SizeOf(G), 0);
+    G.InputMode := TInputMode(F.ReadInteger('Network', 'FeatureVersion', 1) - 1);
     G.Kind := TNetKind(K); G.WindowSize := F.ReadInteger('Network', 'Window', 0);
     G.HiddenSize := F.ReadInteger('Network', 'Hidden', 0);
     G.ID := F.ReadInteger('Network', 'ID', 0); G.ParentID := F.ReadInteger('Network', 'Parent', 0);
@@ -469,24 +485,27 @@ end;
 
 function Evaluate(Net: TNeuralNet; Data: TMarketData; Split: TDataSplit; Limit: Integer;
   CommonWindow: Integer; ContinueCalculation: TContinueCalculation): TMetrics;
-var A, B, I, J, Count, Width, Step, N, Correct: Integer; X, Batch, Targets, Predictions: TVector; Y, P: Double;
+var A, B, I, J, Count, Width, Step, N, Correct, Origin: Integer; X, Batch, Targets, Predictions: TVector; Y, P: Double;
 begin
   FillChar(Result, SizeOf(Result), 0);
   Data.Bounds(Split, Max(Net.Genome.WindowSize, CommonWindow), Net.Horizon, A, B);
   Step := 1; if Limit > 0 then Step := Max(1, (B - A + 1) div Limit);
   I := A; N := 0; Correct := 0;
-  Width := Net.Genome.WindowSize * FeatureCount;
+  Width := Net.Genome.WindowSize * InputFeatures(Net.Genome.InputMode);
   while I <= B do begin
     if Assigned(ContinueCalculation) and not ContinueCalculation() then Exit;
     Count := Min(Net.BatchCapacity, (B - I) div Step + 1);
     SetLength(Batch, Count * Width); SetLength(Targets, Count);
     for J := 0 to Count - 1 do begin
-      Data.Sample(I, Net.Genome.WindowSize, Net.Horizon, Net.PriceScale, Net.VolumeScale, X, Targets[J]);
+      Net.Sample(Data, I, X, Targets[J]);
       Move(X[0], Batch[J * Width], Width * SizeOf(Double)); Inc(I, Step);
     end;
     Predictions := Net.PredictBatch(Batch, Count);
     for J := 0 to Count - 1 do begin
-      P := Predictions[J]; Y := Targets[J]; Result.MSE := Result.MSE + Sqr(P - Y);
+      Origin := I - (Count - J) * Step;
+      P := Net.OutputReturn(Data, Origin, Predictions[J]) / Net.PriceScale;
+      Y := Net.OutputReturn(Data, Origin, Targets[J]) / Net.PriceScale;
+      Result.MSE := Result.MSE + Sqr(P - Y);
       Result.MAE := Result.MAE + Abs(P - Y); Result.BaselineMSE := Result.BaselineMSE + Sqr(Y);
       if ((P > 0) and (Y > 0)) or ((P < 0) and (Y < 0)) then Inc(Correct);
       Inc(N);

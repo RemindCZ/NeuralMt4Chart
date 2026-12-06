@@ -14,6 +14,7 @@ enum NNDisplay { PriceTarget=0, SMAProjection=1, EMAProjection=2 };
 input NNDisplay Display=NNDefaultMode;
 input int MAPeriod=NNDefaultPeriod;
 input bool IncludeCurrentBar=true;
+input bool ShowSlidingWindow=true;
 input bool UseRealVolume=false;
 input int HistoryBars=300;
 input string Instance="main";
@@ -21,6 +22,7 @@ input string TrainedSymbol=NNExpectedSymbol;
 input ENUM_TIMEFRAMES TrainedPeriod=NNExpectedPeriod;
 input bool AllowDifferentMarket=false;
 double ModelBuffer[],MABuffer[];
+double NNVolumes[],NNMinutes[],NNDays[];
 string prefix;
 datetime lastOrigin=0;
 double lastPrice=0;
@@ -39,18 +41,23 @@ int OnInit() {
    return INIT_SUCCEEDED;
 }
 void OnDeinit(const int reason) { ObjectsDeleteAll(0,prefix); }
-void NNFeatures(int origin,const double &open[],const double &high[],const double &low[],const double &close[],const long &tickvol[],const long &volume[],double &x[]) {
-   ArrayResize(x,NNWindow*5);
-   for(int k=0;k<NNWindow;k++) {
-      int i=origin-NNWindow+1+k; double p=close[i-1];
-      x[k*5]=NNClamp(MathLog(close[i]/p)/NNPriceScale,-8.0,8.0);
-      x[k*5+1]=NNClamp((close[i]-open[i])/p/NNPriceScale,-8.0,8.0);
-      x[k*5+2]=NNClamp((high[i]-low[i])/p/NNPriceScale,-8.0,8.0);
-      double v=(UseRealVolume?(double)volume[i]:(double)tickvol[i]);
-      double pv=(UseRealVolume?(double)volume[i-1]:(double)tickvol[i-1]);
-      x[k*5+3]=NNClamp(MathLog((v+1)/(pv+1))/NNVolumeScale,-8.0,8.0);
-      x[k*5+4]=NNClamp((close[i]-low[i])/MathMax(1e-12,high[i]-low[i])-0.5,-8.0,8.0);
-   }
+void NNWindowMark(int origin,const datetime &time[],const double &high[],const double &low[],const double &close[],double price) {
+   string name=prefix+"window",target=prefix+"target";
+   if(!ShowSlidingWindow) { ObjectDelete(0,name); ObjectDelete(0,target); return; }
+   double lo,span; NNWindowBounds(origin,high,low,close,lo,span);
+   datetime first=time[origin-NNWindow+1],last=time[origin];
+   if(ObjectFind(0,name)<0) ObjectCreate(0,name,OBJ_RECTANGLE,0,first,lo,last,lo+span);
+   else { ObjectMove(0,name,0,first,lo); ObjectMove(0,name,1,last,lo+span); }
+   ObjectSetInteger(0,name,OBJPROP_COLOR,clrSeaGreen); ObjectSetInteger(0,name,OBJPROP_BACK,true);
+   ObjectSetInteger(0,name,OBJPROP_FILL,false); ObjectSetInteger(0,name,OBJPROP_WIDTH,2);
+   ObjectSetInteger(0,name,OBJPROP_SELECTABLE,false);
+   ObjectSetString(0,name,OBJPROP_TOOLTIP,"INPUT WINDOW / "+IntegerToString(NNWindow)+" bars / "+IntegerToString(NNFeatureCount)+" features");
+   datetime future=last+(datetime)(NNHorizon*PeriodSeconds(_Period));
+   if(ObjectFind(0,target)<0) ObjectCreate(0,target,OBJ_ARROW,0,future,price);
+   else ObjectMove(0,target,0,future,price);
+   ObjectSetInteger(0,target,OBJPROP_ARROWCODE,159); ObjectSetInteger(0,target,OBJPROP_COLOR,clrGold);
+   ObjectSetInteger(0,target,OBJPROP_WIDTH,3); ObjectSetInteger(0,target,OBJPROP_SELECTABLE,false);
+   ObjectSetString(0,target,OBJPROP_TOOLTIP,"MODEL TARGET / +"+IntegerToString(NNHorizon)+" bars");
 }
 void NNSegment(int id,datetime t0,double y0,datetime t1,double y1) {
    string name=prefix+IntegerToString(id);
@@ -69,6 +76,12 @@ int OnCalculate(const int total,const int prev,const datetime &time[],const doub
    if(origin<first) { ObjectsDeleteAll(0,prefix); return 0; }
    if(prev==0) { ArrayInitialize(ModelBuffer,EMPTY_VALUE); ArrayInitialize(MABuffer,EMPTY_VALUE); lastOrigin=0; }
    if(total>prev) for(int i=(int)MathMax(0,prev);i<total;i++) { ModelBuffer[i]=EMPTY_VALUE; MABuffer[i]=EMPTY_VALUE; }
+   ArrayResize(NNVolumes,total); ArrayResize(NNMinutes,total); ArrayResize(NNDays,total);
+   for(int i=(prev==0?0:(int)MathMax(0,prev-1));i<total;i++) {
+      MqlDateTime stamp; TimeToStruct(time[i],stamp);
+      NNVolumes[i]=(UseRealVolume?(double)volume[i]:(double)tickvol[i]);
+      NNMinutes[i]=stamp.hour*60+stamp.min; NNDays[i]=stamp.day_of_week;
+   }
    double x[],curve[];
    if(Display!=PriceTarget) {
       double alpha=2.0/(MAPeriod+1);
@@ -83,16 +96,19 @@ int OnCalculate(const int total,const int prev,const datetime &time[],const doub
    }
    int start=(prev==0?(int)MathMax(first,origin-NNHorizon-HistoryBars+1):(int)MathMax(first,prev-1-NNHorizon));
    if(HistoryBars>0 && (prev==0 || total>prev)) for(int i=start;i<=origin-NNHorizon;i++) {
-      NNFeatures(i,open,high,low,close,tickvol,volume,x); double r=NNPredict(x)*NNPriceScale;
+      NNBuildFeatures(i,open,high,low,close,NNVolumes,NNMinutes,NNDays,x);
+      double r=NNOutputReturn(i,high,low,close,NNPredict(x));
       if(!MathIsValidNumber(r)) return 0;
       NNProject(close,i,NNHorizon,MAPeriod,(int)Display,r,curve,(Display==PriceTarget?0.0:MABuffer[i]));
       ModelBuffer[i+NNHorizon]=curve[NNHorizon];
    }
    // Closed-bar mode stays fixed intrabar; current-bar mode deliberately updates every tick.
    if(IncludeCurrentBar || time[origin]!=lastOrigin || close[origin]!=lastPrice || prev==0) {
-      NNFeatures(origin,open,high,low,close,tickvol,volume,x); double r=NNPredict(x)*NNPriceScale;
+      NNBuildFeatures(origin,open,high,low,close,NNVolumes,NNMinutes,NNDays,x);
+      double r=NNOutputReturn(origin,high,low,close,NNPredict(x));
       if(!MathIsValidNumber(r)) return 0;
       NNProject(close,origin,NNHorizon,MAPeriod,(int)Display,r,curve,(Display==PriceTarget?0.0:MABuffer[origin]));
+      NNWindowMark(origin,time,high,low,close,curve[NNHorizon]);
       int seconds=PeriodSeconds(_Period),segments=NNHorizon*8;
       for(int s=0;s<segments;s++) {
          int i=s/8; double t=(s%8)/8.0;

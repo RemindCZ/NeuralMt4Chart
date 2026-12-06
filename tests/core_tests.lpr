@@ -21,14 +21,14 @@ begin
   Result.Rate := 0.003; Result.Momentum := 0.8; Result.Seed := 2015;
 end;
 
-procedure TestGradients;
-var K: TNetKind; Net: TNeuralNet; X, G: TVector;
+procedure TestGradients(Mode: TInputMode = imReturns);
+var K: TNetKind; Net: TNeuralNet; X, G: TVector; Shape: TGenome;
   I: Integer; Old, L1, L2, Numeric, MaxError, Loss: Double;
 begin
-  SetLength(X, 3 * FeatureCount);
+  SetLength(X, 3 * InputFeatures(Mode));
   for I := 0 to High(X) do X[I] := Sin(I * 0.31) * 0.4;
   for K := nkBPN to nkGRU do begin
-    Net := TNeuralNet.Create(SmallGenome(K));
+    Shape := SmallGenome(K); Shape.InputMode := Mode; Net := TNeuralNet.Create(Shape);
     try
       Loss := Net.Gradient(X, 0.27, G); MaxError := 0;
       for I := 0 to High(Net.Weights) do begin
@@ -230,16 +230,16 @@ begin
   finally Data.Free; Bridge.Free; Rows.Free; end;
 end;
 
-procedure TestGPU;
+procedure TestGPU(Mode: TInputMode = imReturns);
 var N, CopyNet, Loaded: TNeuralNet; G: TGenome; X, BX, BY: TVector;
   I, J: Integer; Before, After, V: Double; Rng: TRandomStream;
   Data: TMarketData; Config: TRunConfig; P: TPopulation; S: TRunSnapshot; Started: QWord;
 begin
   WriteLn('CUDA library version = ', LSTMVersion);
-  G := SmallGenome(nkLSTM); G.Rate := 0.01;
+  G := SmallGenome(nkLSTM); G.InputMode := Mode; G.Rate := 0.01;
   N := TNeuralNet.Create(G); CopyNet := nil; Loaded := nil; Rng := TRandomStream.Create(91);
   try
-    SetLength(X, G.WindowSize * FeatureCount);
+    SetLength(X, G.WindowSize * InputFeatures(Mode));
     for I := 0 to High(X) do X[I] := Sin(I * 0.31) * 0.4;
     V := N.Predict(X); CopyNet := TNeuralNet.Create(G);
     Check(Abs(CopyNet.Predict(X) - V) < 1e-7, 'LSTM seeded initialization'); FreeAndNil(CopyNet);
@@ -305,15 +305,15 @@ begin
   end;
 end;
 
-procedure TestStackCPU;
+procedure TestStackCPU(Mode: TInputMode = imReturns);
 var G: TGenome; N, Loaded, Clone: TNeuralNet; X, Grad: TVector;
   CaseIndex, I: Integer; Old, L1, L2, Numeric, MaxError, Loss, Prediction: Double;
   Bad: Boolean; F: TIniFile; Header: TMemoryStream; W, M: TVector;
 begin
-  SetLength(X, 3 * FeatureCount);
+  SetLength(X, 3 * InputFeatures(Mode));
   for I := 0 to High(X) do X[I] := Sin(I * 0.37 + 0.3) * 0.5;
   for CaseIndex := 0 to 6 do begin
-    G := StackGenome(CaseIndex); N := TNeuralNet.Create(G);
+    G := StackGenome(CaseIndex); G.InputMode := Mode; N := TNeuralNet.Create(G);
     try
       Loss := N.Gradient(X, 0.27, Grad); MaxError := 0;
       for I := 0 to High(N.Weights) do begin
@@ -356,7 +356,7 @@ begin
   Data := TMarketData.Create;
   try
     Data.MakeDemo(800, 17); Config := DefaultRunConfig;
-    G := StackGenome(3, GPU); G.WindowSize := 4;
+    G := StackGenome(3, GPU); G.WindowSize := 4; Config.InputMode := G.InputMode;
     Config.CustomTopology := True; Config.TopologyGPU := GPU;
     Config.LayerCount := G.LayerCount; Config.Layers := G.Layers;
     Config.Population := 4; Config.Workers := 2; Config.Generations := 3;
@@ -727,28 +727,31 @@ begin
   finally Net.Free; Data.Free; end;
 end;
 
-procedure TestProjectionAndBatch(GPU: Boolean);
+procedure TestProjectionAndBatch(GPU: Boolean; ModeInput: TInputMode = imReturns);
 var Data: TMarketData; Net, Loaded: TNeuralNet; G: TGenome; K, I, J, CaseNumber: Integer;
   X, Batch, Expected, Actual, C, Smooth, Old, MA: TVector; Y, Error, Lo, Hi: Double;
-  Rows: TStringList; Line, Base: string; Mode: TProjectionMode;
+  Rows, Decoded: TStringList; Line, Base: string; Mode: TProjectionMode;
 begin
-  Data := TMarketData.Create; Rows := TStringList.Create;
+  Data := TMarketData.Create; Rows := TStringList.Create; Decoded := TStringList.Create;
   try
     Data.MakeDemo(800, 17);
     for K := 0 to 9 do begin
       if GPU and (K in [0,1,2,7,9]) then Continue;
       if K < 3 then G := SmallGenome(TNetKind(K)) else G := StackGenome(K - 3, GPU);
       if GPU then CaseNumber := K + 10 else CaseNumber := K;
+      G.InputMode := ModeInput;
+      if ModeInput = imPriceWindow then Inc(CaseNumber,100);
       Net := TNeuralNet.Create(G);
       try
         Net.Horizon := 24; Net.PriceScale := Data.PriceScale; Net.VolumeScale := Data.VolumeScale;
         Net.FullTrainingSamples := 451; Net.FullTrainingPasses := 3;
-        SetLength(Batch, 7 * G.WindowSize * FeatureCount); SetLength(Expected, 7);
-        Rows.Clear;
+        SetLength(Batch, 7 * G.WindowSize * InputFeatures(ModeInput)); SetLength(Expected, 7);
+        Rows.Clear; Decoded.Clear;
         for I := 0 to 6 do begin
-          Data.Sample(50+I*73,G.WindowSize,Net.Horizon,Net.PriceScale,Net.VolumeScale,X,Y);
+          Net.Sample(Data,50+I*73,X,Y);
           Move(X[0], Batch[I*Length(X)], Length(X)*SizeOf(Double));
           Expected[I] := Net.Predict(X); Line := RealText(Expected[I]);
+          Decoded.Add(IntToStr(50+I*73)+';'+RealText(Net.OutputReturn(Data,50+I*73,Expected[I])));
           for J := 0 to High(X) do Line := Line + ';' + RealText(X[J]); Rows.Add(Line);
         end;
         Actual := Net.PredictBatch(Batch, 7); Error := 0;
@@ -756,14 +759,14 @@ begin
         if GPU then Check(Error<1e-5,'GPU batch/scalar parity '+IntToStr(K))
         else Check(Error<1e-12,'CPU batch/scalar parity '+IntToStr(K));
         Base := TestDir + 'portable-' + IntToStr(CaseNumber);
-        ExportMT5(Net, Base+'.mqh', pmEMA, 20, True); Rows.SaveToFile(Base+'.csv');
+        ExportMT5(Net, Base+'.mqh', pmEMA, 20, True); Rows.SaveToFile(Base+'.csv'); Decoded.SaveToFile(Base+'.decoded.csv');
         ExportMT5(Net, Base+'.mq5', pmEMA, 20);
         Net.Save(Base+'.rnn'); Loaded := TNeuralNet.Load(Base+'.rnn');
         try Check((Loaded.FullTrainingPasses=3) and (Loaded.FullTrainingSamples=451),'complete training provenance round-trip');
         finally Loaded.Free; end;
       finally Net.Free; end;
     end;
-    if GPU then Exit;
+    if GPU or (ModeInput=imPriceWindow) then Exit;
     for I := 0 to High(Data.Bars) do Data.Bars[I].Close := I+1;
     for Mode := pmSMA to pmEMA do begin
       C := ProjectCurve(Data.Bars, 7, 12, 3, Mode, 0);
@@ -785,32 +788,107 @@ begin
       for J:=0 to 8 do Error:=Max(Error,Max(Lo-Smooth[I*8+J],Smooth[I*8+J]-Hi));
     end;
     Check((Length(Smooth)=33) and (Smooth[0]=10) and (Smooth[32]=9) and (Error<1e-12),'smooth interpolation preserves knots and does not overshoot');
-  finally Rows.Free; Data.Free; end;
+  finally Decoded.Free; Rows.Free; Data.Free; end;
+end;
+
+procedure TestSlidingWindows;
+var D: TMarketData; X, Changed, Shifted: TVector; S, NextScale: TWindowScale;
+  I,J,A,B: Integer; Y, Y2, Error, Price, MSE, Base: Double; Bad: Boolean;
+  N, Loaded: TNeuralNet; G: TGenome; Metrics: TMetrics; Rows: TStringList;
+  C: TRunConfig; Run: TPopulation; Snapshot: TRunSnapshot; Started: QWord;
+begin
+  D := TMarketData.Create; N := nil; Loaded := nil; Rows := TStringList.Create;
+  try
+    D.MakeDemo(800,17);
+    for I := 0 to High(D.Bars) do with D.Bars[I] do
+      Rows.Add(RealText(Open)+';'+RealText(High)+';'+RealText(Low)+';'+RealText(Close)+';'+
+        RealText(Volume)+';'+IntToStr(HourOf(Time)*60+MinuteOf(Time))+';'+IntToStr(DayOfWeek(Time)-1));
+    Rows.SaveToFile(TestDir+'feature-bars.csv'); Rows.Clear;
+    D.SampleWindow(300,250,13,X,Y); S := D.WindowScale(300,250);
+    Check((Length(X)=2250) and (S.First=51) and (S.Last=300),'250-bar OHLC window contains exactly 2250 causal features');
+    Price := (D.Bars[313].Open+D.Bars[313].High+D.Bars[313].Low+D.Bars[313].Close)/4;
+    Check(Abs(S.Low+Y*S.Span-Price)<1e-12,'window target is the future OHLC4 at the requested horizon');
+    Check(Abs(D.WindowOutputReturn(300,250,Y)-Ln(Price/D.Bars[300].Close))<1e-12,'target decoder returns the OHLC4 log change');
+    D.SampleWindow(301,250,13,Shifted,Y2); NextScale := D.WindowScale(301,250); Error := 0;
+    for I := 0 to 248 do for J := 0 to 3 do Error := Max(Error,
+      Abs(S.Low+X[(I+1)*9+J]*S.Span-NextScale.Low-Shifted[I*9+J]*NextScale.Span));
+    Check(Error<1e-12,'one step drops exactly the oldest bar and adds exactly the next bar');
+    for I := 301 to High(D.Bars) do begin
+      D.Bars[I].Open := D.Bars[I].Open*10; D.Bars[I].High := D.Bars[I].High*10;
+      D.Bars[I].Low := D.Bars[I].Low*10; D.Bars[I].Close := D.Bars[I].Close*10; D.Bars[I].Volume := 1e9;
+    end;
+    D.SampleWindow(300,250,13,Changed,Y2); Error := 0;
+    for I := 0 to High(X) do Error := Max(Error,Abs(X[I]-Changed[I]));
+    Check((Error=0) and (Y2>1),'future prices and volumes never change input scaling; targets are not clipped');
+    D.Bars[0].High := 1e12; D.Bars[0].Volume := 1e12;
+    D.SampleWindow(300,250,13,Changed,Y2); Error := 0;
+    for I := 0 to High(X) do Error := Max(Error,Abs(X[I]-Changed[I]));
+    Check(Error=0,'bars before the input window do not alter its normalization');
+    Bad := False; try D.SampleWindow(248,250,13,X,Y); except Bad := True; end;
+    Check(Bad,'incomplete sliding windows are rejected before indexing');
+    for I := 0 to 9 do begin
+      D.Bars[I].Open := 100; D.Bars[I].High := 100; D.Bars[I].Low := 100; D.Bars[I].Close := 100; D.Bars[I].Volume := 0;
+    end;
+    D.SampleWindow(9,10,1,X,Y); Bad := False;
+    for I := 0 to High(X) do if not Finite(X[I]) then Bad := True;
+    Check(not Bad,'flat prices and zero volume yield finite window inputs');
+    D.MakeDemo(800,17); G := SmallGenome(nkBPN); G.InputMode := imPriceWindow; G.WindowSize := 8;
+    N := TNeuralNet.Create(G); N.PriceScale := D.PriceScale; N.VolumeScale := D.VolumeScale; N.Horizon := 4;
+    N.Sample(D,High(D.Bars),X,Y); Check((Length(X)=72) and (Y=0),'live window works without a future target');
+    Metrics := Evaluate(N,D,dsTest,0); D.Bounds(dsTest,G.WindowSize,N.Horizon,A,B); MSE := 0; Base := 0;
+    for I := A to B do begin
+      N.Sample(D,I,X,Y); Price := N.OutputReturn(D,I,N.Predict(X))/N.PriceScale; Y := N.OutputReturn(D,I,Y)/N.PriceScale;
+      MSE := MSE+Sqr(Price-Y); Base := Base+Sqr(Y);
+    end;
+    Check((Abs(Metrics.MSE-MSE/(B-A+1))<1e-10) and (Abs(Metrics.BaselineMSE-Base/(B-A+1))<1e-10),
+      'validation compares decoded returns in common units across different window scales');
+    RunHoldout(N,D,2,3,Rows);
+    Check((Rows.Count>1) and (Pos(';input_mode;window_bars;horizon_bars;threshold_bps;model_id',Rows[0])>0)
+      and (Pos(';1;8;4;'+RealText(3)+';',Rows[1])>0),
+      'holdout CSV identifies input encoding, window, horizon and fixed threshold');
+    N.Save(TestDir+'window-model.rnn'); Loaded := TNeuralNet.Load(TestDir+'window-model.rnn');
+    Check((Loaded.Genome.InputMode=imPriceWindow) and (Abs(N.Predict(X)-Loaded.Predict(X))<1e-12),'checkpoint preserves OHLC encoding and target');
+    C := DefaultRunConfig; C.Population := 2; C.Workers := 2; C.Generations := 1; C.EpochsPerGeneration := 2;
+    C.SamplesPerEpoch := 16; C.WindowSize := 8; C.HiddenSize := 4; C.Horizon := 4; C.TopologyMutation := False; C.ChampionPasses := 0;
+    Run := TPopulation.Create(D,C);
+    try
+      Run.Start; Started := GetTickCount64;
+      repeat Sleep(20); Snapshot := Run.Snapshot;
+        if GetTickCount64-Started>30000 then begin Run.RequestStop; raise Exception.Create('Window traversal timeout'); end;
+      until Snapshot.Finished;
+      Check(Snapshot.ErrorText='','sequential window population: '+Snapshot.ErrorText);
+      Check((Snapshot.WindowOrigin=24) and (Length(Snapshot.WindowInputs)=72),'successive epochs continue the chronological input window');
+      Check((Snapshot.WindowOrigin+Snapshot.WindowHorizon<=D.TrainEnd) and (Snapshot.WindowModelID=1),'training visualization contains only training targets of the identified worker');
+    finally Run.Free; end;
+    D.MakeDemo(2000,17); G.WindowSize := MaxWindowSize; FreeAndNil(N); N := TNeuralNet.Create(G);
+    N.Sample(D,1500,X,Y); Check((Length(X)=MaxWindowSize*9) and Finite(N.Predict(X)),'1024-bar window is supported');
+  finally Rows.Free; Loaded.Free; N.Free; D.Free; end;
 end;
 
 begin
   try
     TestDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'test-data' + DirectorySeparator;
     ForceDirectories(TestDir);
-    TestGradients;
+    TestGradients; TestGradients(imPriceWindow);
     TestDataAndPersistence;
     TestPopulation;
     TestBridge;
     TestHST;
-    TestStackCPU;
+    TestStackCPU; TestStackCPU(imPriceWindow);
     TestStackPopulation(False);
     TestTopologyGraph;
     TestPreferences;
     TestReviewedIOAndInheritance;
     TestBinaryCheckpoints;
     TestValidationThreshold;
-    TestProjectionAndBatch(False);
+    TestSlidingWindows;
+    TestProjectionAndBatch(False); TestProjectionAndBatch(False,imPriceWindow);
     TestChampionRefinement;
     if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin
       if FindCmdLineSwitch('require-binary') or FindCmdLineSwitch('-require-binary') then
         Check(LSTMHasBinaryWeights,'binary GPU extension is loaded');
-      TestGPU; TestStackGPU; TestBinaryGPU;
-      TestProjectionAndBatch(True);
+      TestGPU; TestGPU(imPriceWindow); TestStackGPU; TestBinaryGPU;
+      TestProjectionAndBatch(True); TestProjectionAndBatch(True,imPriceWindow);
     end;
     WriteLn('PASS: ', Passed, ' checks');
   except on E: Exception do begin WriteLn(E.ClassName, ': ', E.Message); Halt(1); end; end;

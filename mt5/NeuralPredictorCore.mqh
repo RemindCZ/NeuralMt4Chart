@@ -76,6 +76,46 @@ double NNPredict(const double &x[]) {
    return result;
 }
 
+// Bounds use the input window only, with ten percent padding on each side.
+void NNWindowBounds(int origin,const double &high[],const double &low[],const double &close[],double &lo,double &span) {
+   int first=origin-NNWindow+1; lo=low[first]; double hi=high[first];
+   for(int i=first;i<=origin;i++) { lo=MathMin(lo,low[i]); hi=MathMax(hi,high[i]); }
+   double range=MathMax(hi-lo,MathMax(1e-12,close[origin]*1e-6));
+   lo-=0.1*range; span=hi+0.1*range-lo;
+}
+void NNBuildFeatures(int origin,const double &open[],const double &high[],const double &low[],const double &close[],
+   const double &volume[],const double &clockMinutes[],const double &weekdays[],double &x[]) {
+   ArrayResize(x,NNWindow*NNFeatureCount);
+   double lo=0.0,span=1.0,volScale=1.0;
+   if(NNInputMode==1) {
+      NNWindowBounds(origin,high,low,close,lo,span);
+      for(int i=origin-NNWindow+1;i<=origin;i++) volScale=MathMax(volScale,MathLog(1.0+volume[i]));
+   }
+   for(int k=0;k<NNWindow;k++) {
+      int i=origin-NNWindow+1+k,b=k*NNFeatureCount;
+      if(NNInputMode==1) {
+         x[b]=(open[i]-lo)/span; x[b+1]=(high[i]-lo)/span;
+         x[b+2]=(low[i]-lo)/span; x[b+3]=(close[i]-lo)/span;
+         double ha=6.2831853071795864769*clockMinutes[i]/1440.0;
+         double da=6.2831853071795864769*weekdays[i]/7.0;
+         x[b+4]=MathSin(ha); x[b+5]=MathCos(ha); x[b+6]=MathSin(da); x[b+7]=MathCos(da);
+         x[b+8]=MathLog(1.0+volume[i])/volScale;
+      } else {
+         double p=close[i-1];
+         x[b]=NNClamp(MathLog(close[i]/p)/NNPriceScale,-8.0,8.0);
+         x[b+1]=NNClamp((close[i]-open[i])/p/NNPriceScale,-8.0,8.0);
+         x[b+2]=NNClamp((high[i]-low[i])/p/NNPriceScale,-8.0,8.0);
+         x[b+3]=NNClamp(MathLog((volume[i]+1)/(volume[i-1]+1))/NNVolumeScale,-8.0,8.0);
+         x[b+4]=NNClamp((close[i]-low[i])/MathMax(1e-12,high[i]-low[i])-0.5,-8.0,8.0);
+      }
+   }
+}
+double NNOutputReturn(int origin,const double &high[],const double &low[],const double &close[],double output) {
+   if(NNInputMode==0) return output*NNPriceScale;
+   double lo,span; NNWindowBounds(origin,high,low,close,lo,span);
+   return MathLog(MathMax(lo+output*span,close[origin]*1e-12)/close[origin]);
+}
+
 // Price path is log-linear between the observed close and the NN horizon target.
 // MA is calculated on this path and real historical closes; no future quote is read.
 void NNProject(const double &close[],int origin,int horizon,int period,int mode,double logret,double &curve[],double knownMA=0.0) {

@@ -17,7 +17,7 @@ type
     procedure ParseState(const State: string; Tokens: TStringList;
       out Indices: TParameterIndices; out Scales: TVector);
   public
-    constructor Create(WindowSize, HiddenSize: Integer; Seed: LongWord);
+    constructor Create(WindowSize, HiddenSize: Integer; Seed: LongWord; Mode: TInputMode = imReturns);
     constructor CreateTopology(const G: TGenome);
     destructor Destroy; override;
     function Predict(const X: TVector): Double;
@@ -153,18 +153,18 @@ begin
   if Code <> 1 then raise Exception.Create('LSTM ' + Operation + ': ' + ErrorText);
 end;
 
-constructor TLSTMModel.Create(WindowSize, HiddenSize: Integer; Seed: LongWord);
+constructor TLSTMModel.Create(WindowSize, HiddenSize: Integer; Seed: LongWord; Mode: TInputMode);
 var Rng: TRandomStream;
 begin
   inherited Create; EnsureLSTM;
   FillChar(FShape, SizeOf(FShape), 0);
-  FShape.Kind := nkLSTM; FShape.WindowSize := WindowSize; FShape.HiddenSize := HiddenSize;
+  FShape.InputMode := Mode; FShape.Kind := nkLSTM; FShape.WindowSize := WindowSize; FShape.HiddenSize := HiddenSize;
   FShape := EffectiveGenome(FShape); FGraph := False;
   FWindow := WindowSize; FHidden := HiddenSize; FHandle := DNCreate();
   if FHandle <= 0 then raise Exception.Create('LSTM create: ' + ErrorText);
   Check(DNSequence(FHandle, WindowSize), 'sequence');
   Check(DNMiniBatch(FHandle, 32), 'minibatch');
-  Check(DNLayer(FHandle, FeatureCount, HiddenSize, 0, 0, 0), 'layer');
+  Check(DNLayer(FHandle, InputFeatures(FShape.InputMode), HiddenSize, 0, 0, 0), 'layer');
   Check(DNOutput(FHandle, 1), 'output'); Check(DNClip(FHandle, 5), 'gradient clip');
   Rng := TRandomStream.Create(Seed);
   try Evolve(Rng, 1, nil, True); finally Rng.Free; end;
@@ -191,8 +191,8 @@ begin
   FGraph := True; FShape := EffectiveGenome(G); FWindow := G.WindowSize;
   FHidden := G.Layers[0].Neurons; FHandle := DNCreate();
   if FHandle <= 0 then raise Exception.Create('CUDA graph create: ' + ErrorText);
-  Width := FeatureCount; Steps := FWindow;
-  if FlattenedInput(G) then begin Width := FWindow * FeatureCount; Steps := 1; end;
+  Width := InputFeatures(FShape.InputMode); Steps := FWindow;
+  if FlattenedInput(G) then begin Width := FWindow * InputFeatures(FShape.InputMode); Steps := 1; end;
   Check(DNBeginGraph(FHandle, Width, Steps), 'begin graph');
   Check(DNMiniBatch(FHandle, 32), 'minibatch');
   for I := 0 to G.LayerCount - 1 do begin
@@ -217,17 +217,17 @@ end;
 function TLSTMModel.PredictBatch(const X: TVector; Count: Integer): TVector;
 var I: Integer;
 begin
-  if (Count < 1) or (Int64(Count) * FWindow * FeatureCount <> Length(X)) then
+  if (Count < 1) or (Int64(Count) * FWindow * InputFeatures(FShape.InputMode) <> Length(X)) then
     raise Exception.Create('Invalid prediction batch shape');
   SetLength(Result, Count);
-  Check(DNPredict(FHandle, @X[0], Count, FWindow * FeatureCount, 0, @Result[0]), 'batch prediction');
+  Check(DNPredict(FHandle, @X[0], Count, FWindow * InputFeatures(FShape.InputMode), 0, @Result[0]), 'batch prediction');
   for I := 0 to Count - 1 do if not Finite(Result[I]) then
     raise Exception.Create('Non-finite batch prediction');
 end;
 
 function TLSTMModel.Predict(const X: TVector): Double;
 begin
-  if Length(X) <> FWindow * FeatureCount then raise Exception.Create('LSTM input shape mismatch');
+  if Length(X) <> FWindow * InputFeatures(FShape.InputMode) then raise Exception.Create('LSTM input shape mismatch');
   Result := 0; Check(DNPredict(FHandle, @X[0], 1, Length(X), 0, @Result), 'prediction');
   if not Finite(Result) then raise Exception.Create('Non-finite LSTM output');
 end;
@@ -235,9 +235,9 @@ end;
 function TLSTMModel.TrainBatch(const X, Y: TVector; Count: Integer; Rate: Double): Double;
 var Epochs: LongInt;
 begin
-  if (Count < 1) or (Length(X) <> Count * FWindow * FeatureCount) or (Length(Y) <> Count) then
+  if (Count < 1) or (Length(X) <> Count * FWindow * InputFeatures(FShape.InputMode)) or (Length(Y) <> Count) then
     raise Exception.Create('LSTM batch shape mismatch');
-  Check(DNLoad(FHandle, @X[0], @Y[0], Count, FWindow * FeatureCount, 1, 0), 'load batch');
+  Check(DNLoad(FHandle, @X[0], @Y[0], Count, FWindow * InputFeatures(FShape.InputMode), 1, 0), 'load batch');
   Check(DNTrain(FHandle, 1, 0, Rate, 0), 'training');
   Epochs := 0; Result := 0; DNResult(FHandle, @Result, @Epochs);
   if not Finite(Result) then raise Exception.Create('Non-finite LSTM loss');
@@ -290,8 +290,8 @@ begin
   Tokens.Clear; ExtractStrings([' ', #9, #10, #13], [], PChar(State), Tokens);
   P := 0; Indices := nil; Scales := nil;
   if FGraph then Expect('SEQMODEL_V4') else Expect('SEQMODEL_V3');
-  Steps := FWindow; Width := FeatureCount;
-  if FGraph and FlattenedInput(FShape) then begin Steps := 1; Width := FWindow * FeatureCount; end;
+  Steps := FWindow; Width := InputFeatures(FShape.InputMode);
+  if FGraph and FlattenedInput(FShape) then begin Steps := 1; Width := FWindow * InputFeatures(FShape.InputMode); end;
   Expect('SEQ_LEN'); Equal(Steps);
   if FGraph then begin Expect('INPUT'); Equal(Width); end;
   Expect('LAYERS'); Equal(FShape.LayerCount);
@@ -316,14 +316,14 @@ begin
     Width := H;
   end;
   if FGraph then begin Expect('OUTPUT_NODE'); Equal(FShape.LayerCount - 1); end;
-  Expect('OUTPUT'); Equal(Width); Equal(1); AppendParameters(Width + 1, Sqrt(1 / (FeatureCount + FHidden)));
+  Expect('OUTPUT'); Equal(Width); Equal(1); AppendParameters(Width + 1, Sqrt(1 / (InputFeatures(FShape.InputMode) + FHidden)));
   if P <> Tokens.Count then raise Exception.Create('Unexpected trailing CUDA checkpoint data');
 end;
 
 function TLSTMModel.ParameterCount: Integer;
 var L, Width, H, Gates, Recurrent: Integer;
 begin
-  Width := FeatureCount;
+  Width := InputFeatures(FShape.InputMode);
   if FGraph and FlattenedInput(FShape) then Width := Width * FWindow;
   Result := 0;
   for L := 0 to FShape.LayerCount - 1 do begin
@@ -347,7 +347,7 @@ var Values, Mate: TVector; I, L, H, Width, Gates, Recurrent, N, Offset: Integer;
 begin
   Compatible := Assigned(Other) and SameTopology(FShape, Other.FShape);
   if ResetAll then begin
-    SetLength(Values, ParameterCount); Offset := 0; Width := FeatureCount;
+    SetLength(Values, ParameterCount); Offset := 0; Width := InputFeatures(FShape.InputMode);
     if FGraph and FlattenedInput(FShape) then Width := Width * FWindow;
     for L := 0 to FShape.LayerCount - 1 do begin
       H := FShape.Layers[L].Neurons; Gates := 1; Recurrent := H;
@@ -356,7 +356,7 @@ begin
       if FShape.Layers[L].Kind = lkGRU then Inc(N, H);
       Initialize(N, Sqrt(1 / (Width + H))); Width := H;
     end;
-    Initialize(Width + 1, Sqrt(1 / (FeatureCount + FHidden)));
+    Initialize(Width + 1, Sqrt(1 / (InputFeatures(FShape.InputMode) + FHidden)));
   end else begin
     Values := Parameters;
     if Compatible then Mate := Other.Parameters;

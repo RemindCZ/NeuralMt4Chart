@@ -32,6 +32,8 @@ type
     FBest: Double;
     FSnapshot: TRunSnapshot;
     FNextID, FCommonWindow: Integer;
+    FCursors: array of Integer;
+    procedure PublishWindow(Net: TNeuralNet; Origin: Integer; const X: TVector; Target: Double);
     procedure CreatePopulation;
     procedure ChangeArchitecture(var G: TGenome; R: TRandomStream);
     procedure Breed;
@@ -58,33 +60,52 @@ begin
 end;
 
 procedure TTrainWorker.Execute;
-var Net: TNeuralNet; A, B, I, N, Index, J, Width: Integer; X, BatchX, BatchY: TVector; Y: Double;
+var Net: TNeuralNet; A, B, I, N, Index, J, Width, Count: Integer;
+  X, BatchX, BatchY: TVector; Y: Double;
 begin
   try
     SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
     Net := FOwner.FNets[FIndex];
     FOwner.FData.Bounds(dsTrain, Net.Genome.WindowSize, Net.Horizon, A, B);
-    Loss := 0; N := 0;
-    Width := Net.Genome.WindowSize * FeatureCount;
-    if Net.IsGPU then begin
-      SetLength(BatchX, FOwner.FConfig.SamplesPerEpoch * Width);
-      SetLength(BatchY, FOwner.FConfig.SamplesPerEpoch);
+    Loss := 0; N := 0; Width := Net.Genome.WindowSize * InputFeatures(Net.Genome.InputMode);
+    while N < FOwner.FConfig.SamplesPerEpoch do begin
+      Count := Min(Net.BatchCapacity, FOwner.FConfig.SamplesPerEpoch - N);
+      SetLength(BatchX, Count * Width); SetLength(BatchY, Count);
+      for I := 0 to Count - 1 do begin
+        if not FOwner.ContinueWork then Exit;
+        if Net.Genome.InputMode = imPriceWindow then begin
+          Index := A + FOwner.FCursors[FIndex] mod (B - A + 1);
+          FOwner.FCursors[FIndex] := (FOwner.FCursors[FIndex] + 1) mod (B - A + 1);
+        end else Index := A + FOwner.FRngs[FIndex].Pick(B - A + 1);
+        Net.Sample(FOwner.FData, Index, X, Y);
+        if (FIndex = 0) and (I mod 16 = 0) then FOwner.PublishWindow(Net, Index, X, Y);
+        if Net.IsGPU then begin
+          Move(X[0], BatchX[I * Width], Width * SizeOf(Double)); BatchY[I] := Y;
+        end else Loss := Loss + Net.Train(X, Y);
+      end;
+      if Net.IsGPU then Loss := Loss + Net.TrainBatch(BatchX, BatchY, Count) * Count;
+      Inc(N, Count);
     end;
-    for I := 1 to FOwner.FConfig.SamplesPerEpoch do begin
-      if not FOwner.ContinueWork then Exit;
-      Index := A + FOwner.FRngs[FIndex].Pick(B - A + 1);
-      FOwner.FData.Sample(Index, Net.Genome.WindowSize, Net.Horizon,
-        Net.PriceScale, Net.VolumeScale, X, Y);
-      if Net.IsGPU then begin
-        for J := 0 to Width - 1 do BatchX[N * Width + J] := X[J];
-        BatchY[N] := Y;
-      end else Loss := Loss + Net.Train(X, Y);
-      Inc(N);
-    end;
-    if Net.IsGPU then Loss := Net.TrainBatch(BatchX, BatchY, N)
-    else if N > 0 then Loss := Loss / N;
+    if N > 0 then Loss := Loss / N;
     Metrics := Evaluate(Net, FOwner.FData, dsValidation, 0, FOwner.FCommonWindow, @FOwner.ContinueWork);
   except on E: Exception do ErrorText := E.Message; end;
+end;
+
+procedure TPopulation.PublishWindow(Net: TNeuralNet; Origin: Integer; const X: TVector; Target: Double);
+var Prediction, Actual: Double;
+begin
+  { Nejdriv odhad, pak uceni. Jinak by nam graf gratuloval k opisovani. }
+  Prediction := Net.OutputReturn(FData, Origin, Net.Predict(X));
+  Actual := Net.OutputReturn(FData, Origin, Target);
+  FLock.Acquire;
+  try
+    FSnapshot.WindowOrigin := Origin; FSnapshot.WindowSize := Net.Genome.WindowSize;
+    FSnapshot.WindowHorizon := Net.Horizon; FSnapshot.WindowModelID := Net.Genome.ID;
+    FSnapshot.WindowMode := Net.Genome.InputMode;
+    FSnapshot.WindowInputs := Copy(X, 0, Length(X));
+    FSnapshot.WindowPrediction := FData.Bars[Origin].Close * Exp(Clamp(Prediction, -20, 20));
+    FSnapshot.WindowTarget := FData.Bars[Origin].Close * Exp(Clamp(Actual, -20, 20));
+  finally FLock.Release; end;
 end;
 
 constructor TPopulation.Create(AData: TMarketData; const Config: TRunConfig; InitialChampion: TNeuralNet);
@@ -99,14 +120,14 @@ begin
     (Config.EpochsPerGeneration < 1) or (Config.EpochsPerGeneration > 50) or
     (Config.SamplesPerEpoch < 16) or (Config.SamplesPerEpoch > 4096) or
     (Config.ChampionPasses < 0) or (Config.ChampionPasses > 100) or
-    ((not Assigned(InitialChampion)) and ((Config.WindowSize < 4) or (Config.WindowSize > 96))) or
+    ((not Assigned(InitialChampion)) and ((Config.WindowSize < 4) or (Config.WindowSize > MaxWindowSize))) or
     ((not Config.CustomTopology) and ((Config.HiddenSize < 4) or (Config.HiddenSize > 48))) or
     (Config.Horizon < 1) or (Config.Horizon > 256) or
     (Config.Rate <= 0) or (Config.Rate > 0.02) or
     (Config.Mutation < 0) or (Config.Mutation > 1) or
     (Config.Family < 0) or (Config.Family > 5) then
     raise Exception.Create('Invalid experiment settings');
-  FCommonWindow := Min(96, Config.WindowSize + 8);
+  FCommonWindow := Min(MaxWindowSize, Config.WindowSize + 8);
   if not Config.TopologyMutation then FCommonWindow := Config.WindowSize;
   if Assigned(InitialChampion) then begin
     FConfig.Horizon := InitialChampion.Horizon; FCommonWindow := InitialChampion.Genome.WindowSize;
@@ -114,7 +135,7 @@ begin
   end;
   FData.Bounds(dsValidation, FCommonWindow, FConfig.Horizon, A, B);
   FData.Bounds(dsTest, FCommonWindow, FConfig.Horizon, A, B);
-  FSnapshot.Running := True;
+  FSnapshot.WindowOrigin := -1; FSnapshot.Running := True;
   FSnapshot.TotalJobs := Config.Population * Config.Generations * Config.EpochsPerGeneration;
   FSnapshot.MessageText := 'Preparing population';
   if Assigned(InitialChampion) then begin
@@ -143,14 +164,15 @@ begin
   try
     { T. B.: Na remind.cz pripominam schuzky. Tady se snazim pripomenout siti vcerejsek. }
     SetLength(FNets, FConfig.Population); SetLength(FRngs, FConfig.Population);
-    SetLength(FSnapshot.Scores, FConfig.Population);
+    SetLength(FSnapshot.Scores, FConfig.Population); SetLength(FCursors, FConfig.Population);
     for I := 0 to High(FNets) do begin
       FillChar(G, SizeOf(G), 0);
+      G.InputMode := FConfig.InputMode;
       G.ID := FNextID; Inc(FNextID); G.ParentID := 0; G.Generation := 1;
       if FConfig.Family = 0 then G.Kind := TNetKind(I mod 3)
       else if FConfig.Family = 5 then G.Kind := TNetKind(I mod 4)
       else G.Kind := TNetKind(FConfig.Family - 1);
-      G.WindowSize := Max(4, Min(96, FConfig.WindowSize + (R.Pick(5) - 2) * 2));
+      G.WindowSize := Max(4, Min(MaxWindowSize, FConfig.WindowSize + (R.Pick(5) - 2) * 2));
       G.HiddenSize := Max(4, Min(64, FConfig.HiddenSize + (R.Pick(5) - 2) * 2));
       G.Rate := Clamp(FConfig.Rate * Exp((R.Uniform - 0.5) * 0.7), 0.00005, 0.02);
       G.Momentum := 0.80 + R.Uniform * 0.12;
@@ -238,6 +260,7 @@ begin
   try
     Result := FSnapshot;
     Result.Scores := Copy(FSnapshot.Scores, 0, Length(FSnapshot.Scores));
+    Result.WindowInputs := Copy(FSnapshot.WindowInputs, 0, Length(FSnapshot.WindowInputs));
     Result.LossHistory := Copy(FSnapshot.LossHistory, 0, Length(FSnapshot.LossHistory));
     Result.ValidationHistory := Copy(FSnapshot.ValidationHistory, 0, Length(FSnapshot.ValidationHistory));
   finally FLock.Release; end;
@@ -339,7 +362,7 @@ begin
     SetLength(Order, B - A + 1); for I := 0 to High(Order) do Order[I] := A + I;
     R := TRandomStream.Create(Net.Genome.Seed xor $46554C4C);
     Net.Genome.Rate := Net.Genome.Rate * 0.1;
-    BestRefined := 1e100; Width := Net.Genome.WindowSize * FeatureCount;
+    BestRefined := 1e100; Width := Net.Genome.WindowSize * InputFeatures(Net.Genome.InputMode);
     FLock.Acquire;
     try
       FSnapshot.Refining := True; FSnapshot.RefinePasses := FConfig.ChampionPasses;
@@ -349,7 +372,7 @@ begin
     for Pass := 1 to FConfig.ChampionPasses do begin
       if not ContinueWork then Exit;
       { Losujeme poradi, nikoli to, jestli se na nektery vzorek vubec dostane. }
-      for I := High(Order) downto 1 do begin
+      if Net.Genome.InputMode = imReturns then for I := High(Order) downto 1 do begin
         J := R.Pick(I + 1); T := Order[I]; Order[I] := Order[J]; Order[J] := T;
       end;
       FLock.Acquire;
@@ -362,8 +385,8 @@ begin
         SetLength(BatchX, Count * Width); SetLength(BatchY, Count);
         for J := 0 to Count - 1 do begin
           if not ContinueWork then Exit;
-          FData.Sample(Order[At + J], Net.Genome.WindowSize, Net.Horizon,
-            Net.PriceScale, Net.VolumeScale, X, Y);
+          Net.Sample(FData, Order[At + J], X, Y);
+          if J mod 16 = 0 then PublishWindow(Net, Order[At + J], X, Y);
           if Net.IsGPU then begin
             Move(X[0], BatchX[J * Width], Width * SizeOf(Double)); BatchY[J] := Y;
           end else Loss := Loss + Net.Train(X, Y);

@@ -63,8 +63,8 @@ var L, I, N, X, Units, Previous, PreviousCount, HState, CState, Bias, Gates, Bia
   end;
 begin
   inherited Create; Genome := EffectiveGenome(G); ValidateTopology(Genome);
-  InputCount := FeatureCount;
-  if FlattenedInput(Genome) then InputCount := FeatureCount * Genome.WindowSize;
+  InputCount := InputFeatures(Genome.InputMode);
+  if FlattenedInput(Genome) then InputCount := InputFeatures(Genome.InputMode) * Genome.WindowSize;
   Height := 360; UnitCount := HiddenNeuronCount(Genome);
   Previous := AddNodes(nrInput, -1, InputCount, 65, 'x'); PreviousCount := InputCount;
   X := 160;
@@ -97,19 +97,20 @@ begin
 end;
 
 function TTopologyGraph.NodeDescription(N: Integer): string;
-const FeatureNames: array[0..4] of string = ('log close', 'body', 'range', 'd volume', 'close position');
 var V: TTopologyNode; L: TLayerSpec;
 begin
   if (N < 0) or (N >= Length(Nodes)) then Exit('');
   V := Nodes[N];
   case V.Role of
     nrInput: begin
-      Result := 'Vstup ' + IntToStr(V.Index + 1) + ': ' + FeatureNames[V.Index mod FeatureCount];
-      if FlattenedInput(Genome) then Result := Result + ' / krok ' + IntToStr(V.Index div FeatureCount + 1)
+      Result := 'Vstup ' + IntToStr(V.Index + 1) + ': ' + FeatureName(Genome.InputMode, V.Index);
+      if FlattenedInput(Genome) then Result := Result + ' / krok ' + IntToStr(V.Index div InputFeatures(Genome.InputMode) + 1)
       else Result := Result + ' / každý krok sekvence';
     end;
     nrBias: Result := 'Konstanta 1 / bias vrstvy ' + IntToStr(V.Layer + 1);
-    nrOutput: Result := 'Lineární výstup: normalizovaný logaritmický výnos za horizont modelu';
+    nrOutput: if Genome.InputMode = imPriceWindow then
+      Result := 'Lineární výstup: budoucí OHLC4 normalizované vstupním oknem'
+      else Result := 'Lineární výstup: normalizovaný logaritmický výnos za horizont modelu';
     nrPreviousH: Result := Format('Vrstva %d / h[%d,t-1]: předchozí skrytý stav, plná rekurentní matice', [V.Layer + 1, V.Index + 1]);
     nrPreviousC: Result := Format('Vrstva %d / c[%d,t-1]: předchozí paměť LSTM, spoj pouze do stejné buňky', [V.Layer + 1, V.Index + 1]);
     nrUnit: begin

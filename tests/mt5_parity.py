@@ -22,6 +22,9 @@ header = r'''
 double MathMax(double a,double b){return std::max(a,b);}
 double MathMin(double a,double b){return std::min(a,b);}
 double MathExp(double a){return std::exp(a);}
+double MathLog(double a){return std::log(a);}
+double MathSin(double a){return std::sin(a);}
+double MathCos(double a){return std::cos(a);}
 template<class T> void ArrayResize(std::vector<T>&a,int n){a.resize(n);}
 template<class T> void ArrayInitialize(std::vector<T>&a,T v){std::fill(a.begin(),a.end(),v);}
 template<class T> void ArrayCopy(std::vector<T>&a,const std::vector<T>&b){a=b;}
@@ -29,6 +32,12 @@ template<class T> int ArraySize(const std::vector<T>&a){return (int)a.size();}
 int checks=0;
 '''
 parts, calls = [header], []
+bars_path = fixtures/'feature-bars.csv'
+if bars_path.exists():
+    with bars_path.open(encoding='utf-8-sig') as f:
+        bars = list(csv.reader(f, delimiter=';'))
+    for column, name in enumerate(('rawOpen','rawHigh','rawLow','rawClose','rawVolume','rawMinutes','rawDays')):
+        parts.append('std::vector<double> '+name+'={'+','.join(row[column] for row in bars)+'};\n')
 for path in sorted(fixtures.glob('portable-*.mqh')):
     number = path.stem.split('-')[1]
     source = path.read_text(encoding='utf-8-sig')
@@ -44,9 +53,23 @@ for path in sorted(fixtures.glob('portable-*.mqh')):
     body = [f'namespace case{number} {{\n', source, '\nvoid test(){ double error=0;\n']
     with path.with_suffix('.csv').open(encoding='utf-8-sig') as f:
         rows = list(csv.reader(f, delimiter=';'))
-    for row in rows:
+    decoded_path = path.with_suffix('.decoded.csv')
+    decoded = []
+    if decoded_path.exists():
+        if not bars_path.exists(): raise SystemExit('Missing raw feature fixture')
+        with decoded_path.open(encoding='utf-8-sig') as f:
+            decoded = list(csv.reader(f, delimiter=';'))
+        if len(decoded) != len(rows): raise SystemExit('Decoded fixture count mismatch')
+    for index, row in enumerate(rows):
         expected, *inputs = row
         body.append('{ std::vector<double> x={' + ','.join(inputs) + '};')
+        if decoded:
+            origin, decoded_return = decoded[index]
+            body.append(f' std::vector<double> actual; NNBuildFeatures({origin},rawOpen,rawHigh,rawLow,rawClose,rawVolume,rawMinutes,rawDays,actual);'
+                        ' if(actual.size()!=x.size()) throw std::runtime_error("Input width mismatch");'
+                        ' for(size_t i=0;i<x.size();++i) if(std::abs(x[i]-actual[i])>1e-10) throw std::runtime_error("Window feature mismatch"); ++checks;'
+                        f' if(std::abs(NNOutputReturn({origin},rawHigh,rawLow,rawClose,{expected})-({decoded_return}))>1e-10)'
+                        ' throw std::runtime_error("Window target decode mismatch"); ++checks;')
         body.append(f' double value=NNPredict(x); if(!std::isfinite(value)) throw std::runtime_error("Non-finite prediction");'
                     f' error=std::max(error,std::abs(value-({expected}))); ++checks; }}\n')
     tolerance = '1e-5' if gpu else '1e-11'

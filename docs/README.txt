@@ -1,4 +1,4 @@
-NN-REMIND 0.9.2 / NEURAL MARKET LABORATORY
+NN-REMIND 0.9.3 / NEURAL MARKET LABORATORY
 Tomáš Bělák / remind.cz
 =====================================
 
@@ -34,8 +34,9 @@ se ukládá do workbench.ini vedle EXE. Tabulka dat stránkuje po 500 řádcích
 ÚPLNÉ DOTRÉNOVÁNÍ ŠAMPIÓNA
 --------------------------
 Plné průchody šampióna: 1–100, výchozí 5. Po evoluci se vítězná topologie
-učí na VŠECH použitelných oknech tréninkového oddílu. Každý průchod nově
-promíchá pořadí bez opakování a bez vynechání vzorků. Rychlost učení se
+učí na VŠECH použitelných oknech tréninkového oddílu. Cenový režim postupuje
+chronologicky po jedné svíčce, původní výnosový režim pořadí promíchá.
+Každý průchod je bez opakování a bez vynechání vzorků. Rychlost učení se
 sníží na desetinu rychlosti vítěze. Validační hodnocení používá všechny
 přípustné počátky, nikoli řídký výběr. Z dokončených plných průchodů se
 ponechá nejlepší validační checkpoint. Může být horší než model před
@@ -50,12 +51,41 @@ Stop uprostřed průchodu ponechá poslední dokončený checkpoint; pokud není
 žádný dokončený, původního šampióna. .rnn ukládá počet úplných průchodů
 vybraného checkpointu a počet vzorků v jednom průchodu.
 
+POSUVNÉ CENOVÉ OKNO
+-------------------
+Vstupní okno a cíl učení: Posuvné OHLC okno / OHLC4. Výchozí nový běh
+má 250 svíček a horizont 13; délku lze nastavit od 4 do 1024 svíček.
+Každé okno má vlastní měřítko cen: min(low) až max(high), rozšířené
+o 10 % rozsahu na každé straně. Použijí se pouze svíčky uvnitř vstupu.
+Devět příznaků na svíčku, od nejstarší po nejnovější:
+  open, high, low, close v lokálním měřítku;
+  sinus a kosinus času dne (v minutách), sinus a kosinus dne v týdnu;
+  ln(1+objem) dělený maximem ln(1+objem) uvnitř okna (nejméně 1).
+Cíl je OHLC4=(open+high+low+close)/4 svíčky za horizontem. Použije stejné
+měřítko jako vstup, ale neořezává se; smí ležet mimo rozsah okna.
+
+Učení posouvá okno po jedné svíčce a pokračuje mezi epochami. Po dosažení
+konce tréninku začne znovu. Oken/epochu určuje délku evolučního úseku;
+plný průchod šampióna navštíví všechna použitelná tréninková okna.
+Karta Posuvné okno / učení ukazuje pracovní síť a odhad před úpravou vah,
+zelený vstupní rám, bílý kříž skutečného cíle a devět řad vstupní matice.
+Při evoluci sleduje první pracovní síť, při dotrénování pracovní klon
+šampióna. Není to nezávislé hodnocení. Vypnutí Sledovat zpracovávané okno
+zastaví pouze obnovování grafu. Snímky vznikají po skupinách oken.
+
+Historie, živá data, F8 i export MT5 používají stejný výpočet. V MT5
+ShowSlidingWindow zapíná vstupní obdélník a cílový bod. Posouvají se spolu
+s aktuálním výpočtem; IncludeCurrentBar určuje použití vznikající svíčky.
+REMIND-NN-3 s FeatureVersion=2 ukládá cenový režim. Starší modely zachovají
+původní vstup i výstup; změna režimu vyžaduje novou síť a nové učení.
+
 MA PROJEKCE A SAMOSTATNÝ INDIKÁTOR MT5
 ------------------------------------
 Predikce / LIVE → Zobrazení predikce: Cenový cíl, MA/SMA, MA/EMA.
 Perioda MA 1–5000, horizont modelu 1–256 svíček. Zelená je skutečná MA;
 žlutá plynulá budoucí projekce. EMA se inicializuje SMA první úplné periody.
-Síť odhaduje jeden cílový log-výnos. Mezi aktuálním close a cílem použijeme
+Síť odhaduje jeden cenový cíl: OHLC4 nebo close podle vstupního režimu.
+Mezi aktuálním close a cílem použijeme
 log-lineární cenovou dráhu a z ní počítáme MA spolu s pozorovanými close.
 Kubická interpolace prochází body MA, je plynulá a nepřekmitává.
 Mezilehlé body nejsou samostatné předpovědi NN; nejsou intervalem jistoty.
@@ -85,7 +115,7 @@ Elman RNN: tanh stav, vstupní a rekurentní váhy, lineární výstup poslední
 GRU: update/reset gates, kandidátní tanh stav, lineární výstup posledního stavu.
 Stav začíná nulou v každém okně. BPTT prochází celé okno; mimo okno není paměť.
 Optimalizace: SGD s momentem a globálním oříznutím normy gradientu na 5.
-Všechny modely předpovídají jeden logaritmický výnos pro zadaný horizont.
+Modely předpovídají OHLC4 cílové svíčky nebo původní log-výnos/close.
 Nejde o generátor kompletních budoucích OHLC svíček.
 
 Literatura ke GRU:
@@ -102,7 +132,8 @@ z lepší poloviny, křížením kompatibilních sítí a mutací vah/learning r
 Topologická mutace může změnit okno, velikost vrstvy a ve smíšeném režimu rodinu;
 potomek začíná novými vahami jen tehdy, když se topologie skutečně změnila. Šampion se archivuje nezávisle na populaci.
 Při stejné konfiguraci a datech je CPU seed reprodukovatelný bez ohledu na počet
-workerů. Vzorky pro SGD se losují pouze uvnitř trénovacího oddílu. Výsledek GPU
+workerů. Cenové okno prochází trénink postupně; původní režim vzorky losuje
+pouze uvnitř trénovacího oddílu. Výsledek GPU
 se může nepatrně lišit podle GPU, ovladače a pořadí operací s plovoucí čárkou.
 
 PREDIKCE / LIVE
@@ -116,8 +147,9 @@ do záložky Test mimo učení, nikoli do této přehledové vizualizace.
 Posuvník vybírá okamžik v historii. Přehrát historii posouvá kurzor rychlostí
 4 svíčky za sekundu. Přepínač Zobrazit posuvné okno zvýrazní vstupní svíčky
 a zobrazí matici skutečných normalizovaných vstupů: čas ve sloupcích,
-pět příznaků v řádcích. Předchozí svíčka před oknem slouží jako reference
-pro první výnos a změnu objemu; počet vzorků předaných síti je délka okna.
+devět příznaků cenového režimu nebo pět původních příznaků v řádcích.
+Pouze původní režim potřebuje předchozí svíčku před oknem jako referenci
+pro první výnos a změnu objemu. Síť dostává vždy přesně délku okna kroků.
 
 F8 nebo Zobrazení → Plovoucí detail predikce otevře samostatné okno.
 Velký cenový detail sleduje stejný model a zdroj jako hlavní pohled. Při MT5
@@ -129,8 +161,8 @@ další F8 detail opět otevře. Uzavření laboratoře ukončí obě okna.
 
 Cílová cena je bodový odhad. Pravá část grafu zvětšuje jeden predikční
 horizont; zářící spojnice neznamená odhad mezilehlých cen. Změna v bp se
-počítá od ceny vstupní svíčky, v režimu MA od současné MA. Cíl udává close
-cílové svíčky v časové zóně dat. Hodiny PC jsou označené samostatně.
+počítá od ceny vstupní svíčky, v režimu MA od současné MA. Čas cíle udává
+konec cílové svíčky v časové zóně dat. Hodiny PC jsou označené samostatně.
 Odečty odhadu uchovávají nejvýše 240 skutečně pozorovaných změn za posledních
 60 sekund od otevření okna, v paměti. Při změně modelu nebo zdroje se stopa
 vymaže. Kruh rámuje výstup sítě v bp; nezobrazuje pravděpodobnost úspěchu.
@@ -176,7 +208,7 @@ MIT licence a její oznámení jsou přiložené. Viz external/ a THIRD_PARTY.tx
 
 Vyber LSTM / RemindCZ CUDA nebo smíšenou populaci se všemi čtyřmi rodinami.
 Každý jedinec má vlastní DLL handle, váhy, CUDA stream a cuBLAS kontext.
-Vstup je okno x 5 příznaků, jedna LSTM vrstva, lineární výstup. AdamW,
+Vstup je okno x 5 nebo 9 příznaků, jedna LSTM vrstva, lineární výstup. AdamW,
 minibatch 32, clipping 5, nulový weight decay. Genetika umí mutaci a křížení
 kompatibilních vah. Nová topologie se inicializuje ze seedu. Kopie, mutace
 a načtení checkpointu obnovují váhy; optimalizátor GPU začíná znovu.
@@ -200,7 +232,7 @@ HST: binární MT4 v400 (44 bajtů/svíčka) nebo v401 (60 bajtů/svíčka).
 Nejméně 400 svíček; pro velká okna/horizonty je potřeba více. Časy musí být
 vzestupné a jedinečné, ceny kladné a OHLC konzistentní. Chybné řádky se hlásí.
 
-Pět příznaků z dokončených svíček:
+Původní výnosový režim používá pět příznaků z dokončených svíček:
   log(close / previous close), tělo / previous close, rozsah / previous close,
   log((volume+1)/(previous volume+1)), poloha close uvnitř rozsahu minus 0.5.
 První tři se škálují odchylkou trénovacích výnosů, objem vlastním trénovacím
@@ -208,7 +240,11 @@ měřítkem. Vstupy se omezí na [-8,8]. Cíl je log(close[t+h]/close[t]) / pric
 
 Oddíly jsou chronologické 60 % TRAIN / 20 % VALIDATION / 20 % TEST.
 Každý vstup i cílový horizont musí ležet ve svém oddílu; přes hranice se okna
-nepřenášejí. Scaler se odhaduje výhradně z TRAIN. Populace používá společnou
+nepřenášejí. Původní scaler se odhaduje výhradně z TRAIN; cenový režim používá
+lokální vstupní okno. Pro porovnatelné MSE se oba výstupy převedou na log-výnos
+a vydělí uloženou odchylkou TRAIN. Train loss zůstává ve výstupních jednotkách
+sítě, jeho velikost proto není přímo srovnatelná s validační MSE.
+Populace používá společnou
 validační oblast danou maximální možnou délkou okna. Validační výběr používá
 VŠECHNY přípustné počátky, stejně jako závěrečné testovací metriky.
 Grafický náhled může zobrazovat méně bodů; výběr sítě tím není ovlivněn.
@@ -225,7 +261,12 @@ vzniká až při překročení uživatelem nastavených nákladů plus prahu. N�
 neodvozují se automaticky ze sloupce SPREAD, jehož jednotka závisí na brokerovi.
 Jde o barový výzkumný simulátor, bez tickových fillů, swapů, marginu a order booku.
 CSV obsahuje čas signálu/vstupu/výstupu, predikci, realizovaný výnos, stranu,
-vstupní a výstupní cenu, náklady a equity.
+vstupní a výstupní cenu, náklady a equity. Přidané sloupce input_mode
+(0=původní výnos, 1=cenové OHLC okno), window_bars, horizon_bars,
+threshold_bps a model_id určují použitý model a pevný rozhodovací práh.
+actual_log_return je výnos ke skutečnému cíli modelu, tedy OHLC4 nebo close.
+Simulovaný obchod má vždy vstup na dalším open a výstup na budoucím close;
+realizovaný obchodní výnos se proto může od actual_log_return lišit.
 
 Opakované ladění podle testu ruší jeho nezávislost. Pro závěrečné rozhodnutí
 je třeba odložené období a následná dopředná validace. U načteného modelu nelze
@@ -287,12 +328,13 @@ Karta Topologie (nebo dvojklik na graf šampióna v laboratoři):
 - CUDA RNN/GRU/LSTM: tanh; CUDA Dense: linear, tanh, ReLU, sigmoid.
 - Pořadí vrstev lze měnit šipkami, přidávat a odebírat tlačítky.
 - Čistá Dense síť používá celé zploštěné okno (okno × 5 vstupů).
-  Smíšená/rekurentní síť zpracovává sekvenci s 5 příznaky na krok;
+  Smíšená/rekurentní síť zpracovává sekvenci s 5 nebo 9 příznaky na krok;
   všechny skryté vrstvy předávají sekvenci, lineární hlava čte poslední krok.
-- Pevný vstup: pět tržních příznaků. Pevný výstup: jeden normalizovaný
-  logaritmický výnos za horizont. Editor nastavuje skryté vrstvy, bez skip spojů.
+- Vstup: devět lokálních cenových příznaků nebo pět původních výnosových.
+  Výstup: normalizovaná OHLC4 cena nebo logaritmický výnos za horizont.
+  Editor nastavuje skryté vrstvy, bez skip spojů.
 - Výchozí volba Genetika smí měnit topologii povoluje změnu šířky,
-  přidání/odebrání vrstvy, změnu typu/aktivace a délky okna (4–96).
+  přidání/odebrání vrstvy, změnu typu/aktivace a délky okna (4–1024).
   Po vypnutí se architektura nemění; dále se učí a mutují váhy.
 - Jedinec s jinou architekturou začíná s novými vahami. Křížení vah
   probíhá pouze mezi shodnými architekturami. Elita zachovává model.

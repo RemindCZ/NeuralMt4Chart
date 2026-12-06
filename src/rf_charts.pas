@@ -22,7 +22,9 @@ type
     Market: TMarketData;
     CursorIndex, WindowLength, Horizon: Integer;
     ShowWindow, HasForecast: Boolean;
-    ForecastPrice: Double;
+    ForecastPrice, TargetPrice: Double;
+    HasTarget: Boolean;
+    InputMode: TInputMode;
     Historical, Inputs: TVector;
     Average, FutureCurve: TVector;
     CaptionText, DetailText: string;
@@ -58,10 +60,9 @@ begin
 end;
 
 procedure TForecastChart.Paint;
-const FeatureNames: array[0..4] of string = ('log C', 'body', 'range', 'd VOL', 'C pos.');
 var R: TRect; A, B, MaxIndex, I, X, Y, X2, Y2, K, J, HeatHeight, Level: Integer;
   Lo, Hi, Span, V: Double; Candle: TBar; C: TColor; FirstPoint: Boolean;
-  PaintBars: TBars; Count, PaintCursor: Integer;
+  PaintBars: TBars; Count, PaintCursor, Features: Integer; WLow, WHigh: Double;
   function PX(Index: Integer): Integer;
   begin Result := R.Left + Round((Index - A) * (R.Right - R.Left) / Max(1, MaxIndex - A)); end;
   function PY(Value: Double): Integer;
@@ -76,12 +77,14 @@ begin
   { Drz referenci po cely Paint: zivy mustek smi mezitim vymenit historii. }
   PaintBars := Market.Bars; Count := Length(PaintBars);
   if Count = 0 then Exit;
-  HeatHeight := 0;
-  if ShowWindow and (Length(Inputs) = WindowLength * FeatureCount) then HeatHeight := UI(Self,106);
+  Features := InputFeatures(InputMode); HeatHeight := 0;
+  if ShowWindow and (Length(Inputs) = WindowLength * Features) then HeatHeight := UI(Self,46 + Features * 12);
   R := Rect(UI(Self,90), UI(Self,72), Width - UI(Self,36), Height - UI(Self,70) - HeatHeight);
   if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
   PaintCursor := Max(0, Min(Count - 1, CursorIndex));
-  A := Max(0, PaintCursor - 139); B := Min(Count - 1, PaintCursor + Horizon + 8);
+  A := Max(0, PaintCursor - 139);
+  if ShowWindow then A := Max(0, PaintCursor - Max(139, WindowLength + 8));
+  B := Min(Count - 1, PaintCursor + Horizon + 8);
   MaxIndex := Max(PaintCursor + Horizon + 12, B);
   Lo := 1e100; Hi := -1e100;
   for I := A to B do begin
@@ -91,6 +94,7 @@ begin
       Lo := Min(Lo, Historical[I]); Hi := Max(Hi, Historical[I]);
     end;
   end;
+  if HasTarget then begin Lo := Min(Lo, TargetPrice); Hi := Max(Hi, TargetPrice); end;
   if HasForecast then begin Lo := Min(Lo, ForecastPrice); Hi := Max(Hi, ForecastPrice); end;
   for I := A to Min(PaintCursor, High(Average)) do if Average[I] > 0 then begin Lo := Min(Lo, Average[I]); Hi := Max(Hi, Average[I]); end;
   for I := 0 to High(FutureCurve) do begin Lo := Min(Lo, FutureCurve[I]); Hi := Max(Hi, FutureCurve[I]); end;
@@ -98,7 +102,14 @@ begin
   if ShowWindow then begin
     X := PX(Max(A, PaintCursor - WindowLength + 1)); X2 := PX(PaintCursor);
     Canvas.Brush.Color := $443626; Canvas.FillRect(Rect(X - 2, R.Top, X2 + 3, R.Bottom));
-    Canvas.Font.Color := Amber; Canvas.TextOut(X + UI(Self,4), R.Top + UI(Self,5), 'VSTUPNÍ OKNO / ' + IntToStr(WindowLength));
+    WLow := 1e100; WHigh := -1e100;
+    for I := Max(0, PaintCursor - WindowLength + 1) to PaintCursor do begin
+      WLow := Min(WLow, PaintBars[I].Low); WHigh := Max(WHigh, PaintBars[I].High);
+    end;
+    Canvas.Brush.Style := bsClear; Canvas.Pen.Color := Green; Canvas.Pen.Width := 2;
+    Canvas.Rectangle(X - 2, PY(WHigh) - 3, X2 + 3, PY(WLow) + 3);
+    Canvas.Brush.Style := bsSolid; Canvas.Pen.Width := 1;
+    Canvas.Font.Color := Green; Canvas.TextOut(X + UI(Self,4), R.Top + UI(Self,5), 'VSTUPNÍ OKNO / ' + IntToStr(WindowLength));
   end;
   Canvas.Brush.Color := Bg; Canvas.Font.Name := 'Consolas'; Canvas.Font.Height := -UI(Self,12);
   for I := 0 to 5 do begin
@@ -140,27 +151,40 @@ begin
     Canvas.Pen.Width := 1; Canvas.Brush.Color := Bg; Canvas.Font.Color := Amber;
     Canvas.TextOut(Min(X2 + UI(Self,9), Width - UI(Self,170)), Max(R.Top + UI(Self,22), Y2 - UI(Self,20)), PriceLabel(ForecastPrice));
   end;
+  if HasTarget then begin
+    X := PX(PaintCursor + Horizon); Y := PY(TargetPrice);
+    Canvas.Pen.Color := clWhite; Canvas.Pen.Width := 2;
+    Canvas.Line(X-6,Y-6,X+6,Y+6); Canvas.Line(X-6,Y+6,X+6,Y-6); Canvas.Pen.Width := 1;
+    Canvas.Brush.Color := Bg; Canvas.Font.Color := clWhite;
+    Canvas.TextOut(Min(X+UI(Self,10), Width-UI(Self,200)), Min(R.Bottom-UI(Self,16),Y+UI(Self,8)), 'CÍL / '+PriceLabel(TargetPrice));
+  end;
   Canvas.Brush.Color := Bg; Canvas.Font.Color := TextColor;
   Canvas.TextOut(R.Left, R.Bottom + UI(Self,8), FormatDateTime('dd.mm.yy hh:nn', PaintBars[A].Time));
   Canvas.TextOut(Max(R.Left, PX(PaintCursor) - UI(Self,70)), R.Bottom + UI(Self,8), FormatDateTime('dd.mm.yy hh:nn', PaintBars[PaintCursor].Time));
   if HeatHeight > 0 then begin
     Canvas.Font.Height := -UI(Self,11); Canvas.Font.Color := TextColor;
     Canvas.TextOut(R.Left, R.Bottom + UI(Self,29), 'VSTUP SÍTĚ / čas → / normalizované příznaky / zelená + / červená −');
-    for J := 0 to FeatureCount - 1 do begin
+    for J := 0 to Features - 1 do begin
       Y := R.Bottom + UI(Self,48 + J * 12); Canvas.Brush.Color := Bg; Canvas.Font.Color := TextColor;
-      Canvas.TextOut(UI(Self,16), Y - 1, FeatureNames[J]);
+      Canvas.TextOut(UI(Self,16), Y - 1, FeatureName(InputMode, J));
       for I := 0 to WindowLength - 1 do begin
-        V := Inputs[I * FeatureCount + J]; Level := Round(Clamp(Abs(V) / 3, 0, 1) * 170);
+        V := Inputs[I * Features + J];
+        if InputMode = imPriceWindow then begin if (J < 4) or (J = 8) then V := 2 * V - 1; end else V := V / 3;
+        Level := Round(Clamp(Abs(V), 0, 1) * 170);
         if V >= 0 then C := RGBToColor(25, 45 + Level, 45 + Level div 2)
         else C := RGBToColor(60 + Level, 35, 40);
         X := R.Left + I * (R.Right - R.Left) div WindowLength;
         X2 := R.Left + (I + 1) * (R.Right - R.Left) div WindowLength;
-        Canvas.Brush.Color := C; Canvas.FillRect(Rect(X, Y, X2 - 1, Y + UI(Self,10)));
+        Canvas.Brush.Color := C; Canvas.FillRect(Rect(X, Y, Max(X+1, X2), Y + UI(Self,10)));
       end;
     end;
   end;
   Canvas.Brush.Color := Bg; Canvas.Font.Name := 'Tahoma'; Canvas.Font.Height := -UI(Self,12);
-  Canvas.Font.Color := $E9C06D; Canvas.TextOut(UI(Self,16), Height - UI(Self,29), 'Modrá: historické přepočty modelu');
+  if HasTarget then begin
+    Canvas.Font.Color := clWhite; Canvas.TextOut(UI(Self,16), Height - UI(Self,29), 'Bílý kříž: skutečná cílová cena');
+  end else begin
+    Canvas.Font.Color := $E9C06D; Canvas.TextOut(UI(Self,16), Height - UI(Self,29), 'Modrá: historické přepočty modelu');
+  end;
   Canvas.Font.Color := Amber; Canvas.TextOut(UI(Self,276), Height - UI(Self,29), 'Žlutá: predikce z vybraného okamžiku');
   Canvas.Font.Color := $999999; Canvas.TextOut(UI(Self,590), Height - UI(Self,29), 'Šedá: následná skutečnost v historii');
 end;
