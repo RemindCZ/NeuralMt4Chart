@@ -26,6 +26,18 @@ Původní projekt NeuralMt4Chart a jeho koncepce jsou dílem Tomáše Běláka /
 - Samostatné dotrénování načteného šampióna bez nové populace.
 - Plynulá budoucí projekce SMA/EMA, nastavitelná perioda a horizont 1–256 svíček.
 - Export samostatného indikátoru MT5 s vloženou topologií a vahami, včetně modelů trénovaných na GPU.
+- Fourierova vícebodová predikce OHLC4; NN se učí výhradně odhadovat kvalitu celé FT křivky.
+- Samostatná historie FT v počtu svíček nebo násobku okna NN, váhování a počet harmonických; zvětšený detail křivky a skóre 0–100.
+
+## Fourierova křivka a hodnocení NN
+
+Vlevo otevři **Fourier / historie / kvalita…**. Vyber pevný počet svíček (výchozí 512) nebo násobek výchozího okna NN, například **10×**. Nastav počet harmonických, váhování a toleranci chyby. Tlačítko **Použít režim FT** zapne nový režim pro další experiment. Horizont budoucí křivky zůstává samostatnou volbou.
+
+**FT vytváří cenu; NN vytváří pouze skóre kvality.** Při učení se všechna budoucí místa FT křivky porovnávají s následujícími skutečnými OHLC4. Síť dostává dobré i špatné příklady. Skóre NN nemění tvar ani amplitudu FT křivky. Práh přijetí pouze filtruje signál v testu. Na živých datech je skutečná kvalita dosud neznámá a zobrazuje se její odhad.
+
+Křivka v **Predikce / LIVE** a **F8** obsahuje osm výpočtových bodů na svíčku. Plovoucí detail má také zvětšený FT graf s vlastní označenou cenovou osou. Volby SMA/EMA odvozují průměr z Fourierovy cenové dráhy. Samostatný export MT5 obsahuje FT i NN, stejnou křivku a skóre v datovém okně; nepotřebuje DLL. Podrobnosti výpočtu, příznaků, metrik a omezení: [FOURIER.md](docs/FOURIER.md).
+
+![Fourierova křivka a samostatné skóre NN](docs/preview-fourier.png)
 
 ## Spuštění
 
@@ -72,11 +84,11 @@ Nastav **Plné průchody šampióna**. Po evoluci se vítězná topologie učí 
 
 **Deník** zaznamenává výsledek každé generace, validační MSE před dotrénováním, každý úplný průchod a konečný výběr. Průchod **0** znamená ponechání původního šampióna. Souhrn rozlišuje provedené průchody a checkpoint, který byl skutečně vybrán; ukazuje délku běhu i počty učebních a validačních oken. Skill a cenová baseline jsou uvedeny přesněji, takže velmi malé záporné výsledky nezmizí za hodnotou `0,0 %`. Validace nadále probíhá po každé evoluční epoše na celém oddílu, což může při malém počtu učebních oken tvořit velkou část výpočtu.
 
-Graf učení má dvě samostatné stupnice. Trénink ukazuje polovinu MSE v normalizovaném výstupu sítě; validace používá MSE logaritmického výnosu děleného tréninkovou směrodatnou odchylkou. Jejich výšky nelze přímo srovnávat. Přehled šampióna uvádí dokončené průchody zvlášť od přijatého checkpointu.
+Graf učení má dvě samostatné stupnice. U cenových modelů trénink ukazuje polovinu MSE v normalizovaném výstupu sítě; validace používá MSE logaritmického výnosu děleného tréninkovou směrodatnou odchylkou. V režimu FT jde o učební chybu logitu kvality a validační MSE skóre 0–1 proti průměru z tréninku. Jejich výšky nelze přímo srovnávat. Přehled šampióna uvádí dokončené průchody zvlášť od přijatého checkpointu.
 
-CSV testu obsahuje neprolínající se obchodní okamžiky po zadaném horizontu. Celkové predikční metriky v aplikaci vyhodnocují všechna způsobilá testovací okna. `actual_log_return` je skutečný cíl sítě (v cenovém režimu budoucí OHLC4 vůči současnému close); zisk obchodu se počítá samostatně z dalšího open do budoucího close, se zadanými náklady.
+CSV testu obsahuje neprolínající se obchodní okamžiky po zadaném horizontu. Celkové predikční metriky v aplikaci vyhodnocují všechna způsobilá testovací okna. `actual_log_return` je cenový výsledek horizontu (v cenovém a FT režimu budoucí OHLC4 vůči současnému close); zisk obchodu se počítá samostatně z dalšího open do budoucího close, se zadanými náklady. FT export má navíc oddělené `nn_ft_quality` a `actual_ft_quality`, práh a nastavení FT. V tomto režimu jsou MSE, skill a klasifikace metrikami kvality FT, nikoli odhadu ceny NN.
 
-V **Predikce / LIVE** přepni **Cenový cíl / MA SMA / MA EMA** a nastav periodu. Zelená ukazuje skutečnou MA; žlutá její budoucí projekci. Síť nadále odhaduje cenu na konci horizontu. Mezi dnešním close a tímto bodem je log-lineární cenový scénář, z něhož se počítá MA spolu se skutečnými historickými cenami. Hladká kubická interpolace prochází těmito body bez překmitů. Nejde o samostatně naučený vícebodový výstup MA ani interval spolehlivosti. Stejná křivka je v okně F8.
+V **Predikce / LIVE** přepni **Cenový cíl / MA SMA / MA EMA** a nastav periodu. Zelená ukazuje skutečnou MA; žlutá její budoucí projekci. V původních cenových režimech síť odhaduje cenu na konci horizontu. Mezi dnešním close a tímto bodem je log-lineární cenový scénář, z něhož se počítá MA spolu se skutečnými historickými cenami. Hladká kubická interpolace prochází těmito body bez překmitů. Nejde o samostatně naučený vícebodový výstup MA ani interval spolehlivosti. **FT režim místo tohoto scénáře používá celou Fourierovu křivku; NN ji cenově neupravuje.** Stejná křivka je v okně F8.
 
 **Export → Predikční indikátor MT5** vytvoří jeden `.mq5` soubor s aktuálním zmrazeným modelem a výpočtem SMA/EMA. Zkopíruj jej do `MQL5/Indicators`, otevři v MetaEditoru a stiskni F7. Vzniklý `.ex5` přidej do grafu odpovídajícího trhu a periody. Indikátor nepotřebuje Lazarus, bridge ani GPU DLL; předpovídání běží v MQL5 na CPU. Podporuje i uložené GPU váhy včetně jejich odlišných konvencí bran. U rozpoznaného názvu dat kontroluje symbol a timeframe. Pro brokerský suffix uprav `TrainedSymbol`; změna trhu vyžaduje výslovné `AllowDifferentMarket`.
 

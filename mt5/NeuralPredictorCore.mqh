@@ -76,6 +76,87 @@ double NNPredict(const double &x[]) {
    return result;
 }
 
+// Weighted Fourier-PatternStat extraction. Age zero is the last KNOWN candle.
+double FTAnchor=0.0,FTScale=1.0,FTOffset=0.0,FTRMSE=0.0,FTDominant=0.0;
+double FTFrequency[],FTCosine[],FTSine[],FTFuture[];
+double NNFTValue(double age) {
+   double value=FTOffset;
+   for(int j=0;j<ArraySize(FTFrequency);j++) value+=FTCosine[j]*MathCos(FTFrequency[j]*age)+FTSine[j]*MathSin(FTFrequency[j]*age);
+   return FTAnchor+FTScale*value;
+}
+void NNFTSegment(double age,double step,int count,double &values[]) {
+   ArrayResize(values,count); ArrayInitialize(values,FTOffset);
+   for(int j=0;j<ArraySize(FTFrequency);j++) {
+      double c=MathCos(FTFrequency[j]*age),s=MathSin(FTFrequency[j]*age);
+      double cw=MathCos(FTFrequency[j]*step),sw=MathSin(FTFrequency[j]*step);
+      for(int i=0;i<count;i++) {
+         values[i]+=FTCosine[j]*c+FTSine[j]*s;
+         double nc=c*cw-s*sw; s=s*cw+c*sw; c=nc;
+      }
+   }
+   for(int i=0;i<count;i++) values[i]=FTAnchor+FTScale*values[i];
+}
+void NNFTTrigFit(const double &x[],const double &base[],const double &w[],double frequency,double &m,double &a,double &b) {
+   double sc=0,ss=0,scc=0,sss=0,scs=0,sx=0,sxc=0,sxs=0,total=0,c=1,s=0,cw=MathCos(frequency),sw=MathSin(frequency);
+   for(int i=0;i<ArraySize(x);i++) {
+      double dx=x[i]-base[i],wi=w[i];
+      sc+=wi*c; ss+=wi*s; scc+=wi*c*c; sss+=wi*s*s; scs+=wi*c*s;
+      sx+=wi*dx; sxc+=wi*dx*c; sxs+=wi*dx*s; total+=wi;
+      double nc=c*cw-s*sw; s=s*cw+c*sw; c=nc;
+   }
+   sc/=total; ss/=total; scc/=total; sss/=total; scs/=total; sx/=total; sxc/=total; sxs/=total;
+   double cc=scc-sc*sc,s2=sss-ss*ss,cs=scs-sc*ss,dc=sxc-sx*sc,ds=sxs-sx*ss,det=cc*s2-cs*cs;
+   if(MathAbs(det)<=1e-14) { m=sx; a=0; b=0; return; }
+   a=(dc*s2-ds*cs)/det; b=(ds*cc-dc*cs)/det; m=sx-a*sc-b*ss;
+}
+void NNFTPrepare(int origin,const double &open[],const double &high[],const double &low[],const double &close[]) {
+   int n=NNFTHistory; double x[],base[],w[],z[];
+   ArrayResize(x,n); ArrayResize(base,n); ArrayResize(w,n); ArrayResize(z,n);
+   ArrayResize(FTFrequency,0); ArrayResize(FTCosine,0); ArrayResize(FTSine,0);
+   FTAnchor=(open[origin]+high[origin]+low[origin]+close[origin])/4.0;
+   FTScale=0; FTOffset=0; FTRMSE=0; FTDominant=0;
+   for(int i=0;i<14;i++) {
+      int j=origin-i; double prev=close[(int)MathMax(0,j-1)];
+      FTScale+=MathMax(high[j]-low[j],MathMax(MathAbs(high[j]-prev),MathAbs(low[j]-prev)))/14.0;
+   }
+   FTScale=MathMax(FTScale,MathMax(1e-12,MathAbs(FTAnchor)*1e-8)); double total=0;
+   for(int i=0;i<n;i++) {
+      int j=origin-i; x[i]=((open[j]+high[j]+low[j]+close[j])/4.0-FTAnchor)/FTScale;
+      FTOffset+=x[i]/n; double t=(double)i/(n-1); w[i]=1;
+      if(NNFTWeight==1) w[i]=MathExp(-MathLog(2.0)*i/NNFTHalfLife);
+      if(NNFTWeight==2) w[i]=0.5*(1-MathCos(6.2831853071795864769*t));
+      if(NNFTWeight==3) w[i]=0.54-0.46*MathCos(6.2831853071795864769*t);
+      if(NNFTWeight==4) w[i]=1-0.75*t;
+      total+=w[i];
+   }
+   for(int i=0;i<n;i++) { w[i]*=n/total; base[i]=FTOffset; }
+   int used=0; double bestAmp=0;
+   for(int j=0;j<(int)MathMin(NNFTHarmonics,n/3);j++) {
+      double alpha=0,beta=2; z[0]=(x[0]-base[0])*w[0];
+      for(int iter=1;iter<=NNFTIterations;iter++) {
+         if(MathAbs(alpha-beta)<=1e-6) break;
+         alpha=beta; z[1]=(x[1]-base[1])*w[1]+alpha*z[0];
+         double num=w[0]*z[0]*z[1],den=w[0]*z[0]*z[0];
+         for(int i=2;i<n;i++) {
+            z[i]=(x[i]-base[i])*w[i]+alpha*z[i-1]-z[i-2];
+            num+=w[i-1]*z[i-1]*(z[i]+z[i-2]); den+=w[i-1]*z[i-1]*z[i-1];
+         }
+         if(den<=1e-24 || !MathIsValidNumber(num) || !MathIsValidNumber(den)) break;
+         beta=NNClamp(num/den,-1.999999,1.999999);
+      }
+      double frequency=MathArccos(NNClamp(beta/2,-0.9999995,0.9999995)),m,a,b;
+      NNFTTrigFit(x,base,w,frequency,m,a,b); double amp=MathSqrt(a*a+b*b);
+      if(!MathIsValidNumber(amp) || !MathIsValidNumber(m) || amp<1e-7) break;
+      ArrayResize(FTFrequency,used+1); ArrayResize(FTCosine,used+1); ArrayResize(FTSine,used+1);
+      FTFrequency[used]=frequency; FTCosine[used]=a; FTSine[used]=b; FTOffset+=m; used++;
+      if(amp>bestAmp) { bestAmp=amp; FTDominant=frequency; }
+      double c=1,s=0,cw=MathCos(frequency),sw=MathSin(frequency);
+      for(int i=0;i<n;i++) { base[i]+=m+a*c+b*s; double nc=c*cw-s*sw; s=s*cw+c*sw; c=nc; }
+   }
+   for(int i=0;i<n;i++) FTRMSE+=w[i]*(x[i]-base[i])*(x[i]-base[i])/n;
+   FTRMSE=MathSqrt(FTRMSE); NNFTSegment(0,-1,NNHorizon+1,FTFuture);
+}
+
 // Bounds use the input window only, with ten percent padding on each side.
 void NNWindowBounds(int origin,const double &high[],const double &low[],const double &close[],double &lo,double &span) {
    int first=origin-NNWindow+1; lo=low[first]; double hi=high[first];
@@ -87,19 +168,31 @@ void NNBuildFeatures(int origin,const double &open[],const double &high[],const 
    const double &volume[],const double &clockMinutes[],const double &weekdays[],double &x[]) {
    ArrayResize(x,NNWindow*NNFeatureCount);
    double lo=0.0,span=1.0,volScale=1.0;
-   if(NNInputMode==1) {
+   if(NNInputMode!=0) {
       NNWindowBounds(origin,high,low,close,lo,span);
       for(int i=origin-NNWindow+1;i<=origin;i++) volScale=MathMax(volScale,MathLog(1.0+volume[i]));
    }
+   double ftPast[];
+   if(NNInputMode==2) { NNFTPrepare(origin,open,high,low,close); NNFTSegment(NNWindow-1,-1,NNWindow,ftPast); }
    for(int k=0;k<NNWindow;k++) {
       int i=origin-NNWindow+1+k,b=k*NNFeatureCount;
-      if(NNInputMode==1) {
+      if(NNInputMode!=0) {
          x[b]=(open[i]-lo)/span; x[b+1]=(high[i]-lo)/span;
          x[b+2]=(low[i]-lo)/span; x[b+3]=(close[i]-lo)/span;
          double ha=6.2831853071795864769*clockMinutes[i]/1440.0;
          double da=6.2831853071795864769*weekdays[i]/7.0;
          x[b+4]=MathSin(ha); x[b+5]=MathCos(ha); x[b+6]=MathSin(da); x[b+7]=MathCos(da);
          x[b+8]=MathLog(1.0+volume[i])/volScale;
+         if(NNInputMode==2) {
+            double actual=(open[i]+high[i]+low[i]+close[i])/4.0,p=(double)k*NNHorizon/(NNWindow-1);
+            int at=(int)MathFloor(p),next=(int)MathMin(NNHorizon,at+1); double fraction=p-at;
+            x[b+9]=NNClamp((ftPast[k]-lo)/span,-8.0,8.0);
+            x[b+10]=NNClamp((actual-ftPast[k])/FTScale,-8.0,8.0);
+            x[b+11]=NNClamp((FTFuture[at]*(1-fraction)+FTFuture[next]*fraction-FTAnchor)/FTScale,-8.0,8.0);
+            x[b+12]=NNClamp((FTFuture[next]-FTFuture[(int)MathMax(0,next-1)])/FTScale,-8.0,8.0);
+            x[b+13]=NNClamp(FTRMSE,0.0,8.0); x[b+14]=(double)ArraySize(FTFrequency)/NNFTHarmonics;
+            x[b+15]=FTDominant/3.14159265358979323846;
+         }
       } else {
          double p=close[i-1];
          x[b]=NNClamp(MathLog(close[i]/p)/NNPriceScale,-8.0,8.0);
@@ -112,6 +205,7 @@ void NNBuildFeatures(int origin,const double &open[],const double &high[],const 
 }
 double NNOutputReturn(int origin,const double &high[],const double &low[],const double &close[],double output) {
    if(NNInputMode==0) return output*NNPriceScale;
+   if(NNInputMode==2) return MathLog(MathMax(1e-12,FTFuture[NNHorizon])/close[origin]);
    double lo,span; NNWindowBounds(origin,high,low,close,lo,span);
    return MathLog(MathMax(lo+output*span,close[origin]*1e-12)/close[origin]);
 }
@@ -122,6 +216,7 @@ void NNProject(const double &close[],int origin,int horizon,int period,int mode,
    double sum=0.0,ema=0.0,alpha=2.0/(period+1),prices[];
    ArrayResize(prices,horizon+1); ArrayResize(curve,horizon+1);
    prices[0]=close[origin]; curve[0]=prices[0];
+   if(NNInputMode==2 && mode==0) curve[0]=FTFuture[0];
    if(mode==1) {
       for(int i=origin-period+1;i<=origin;i++) sum+=close[i];
       curve[0]=sum/period;
@@ -137,6 +232,7 @@ void NNProject(const double &close[],int origin,int horizon,int period,int mode,
    }
    for(int i=1;i<=horizon;i++) {
       prices[i]=prices[0]*MathExp(NNClamp(logret,-20.0,20.0)*i/horizon);
+      if(NNInputMode==2) prices[i]=FTFuture[i];
       if(mode==0) curve[i]=prices[i];
       if(mode==2) curve[i]=alpha*prices[i]+(1-alpha)*curve[i-1];
       if(mode==1) { sum+=prices[i]; sum-=(i<=period?close[origin+i-period]:prices[i-period]); curve[i]=sum/period; }
@@ -148,4 +244,8 @@ double NNCurveValue(const double &v[],int interval,double t) {
    if(interval+1<last) { double n=v[interval+2]-v[interval+1]; m1=(n*d<=0?0:2*n*d/(n+d)); }
    double t2=t*t,t3=t2*t;
    return (2*t3-3*t2+1)*v[interval]+(t3-2*t2+t)*m0+(-2*t3+3*t2)*v[interval+1]+(t3-t2)*m1;
+}
+double NNProjectedValue(const double &v[],int mode,int interval,double t) {
+   if(NNInputMode==2 && mode==0) return NNFTValue(-interval-t);
+   return NNCurveValue(v,interval,t);
 }

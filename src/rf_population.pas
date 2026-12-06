@@ -4,7 +4,7 @@ unit rf_population;
 
 interface
 
-uses Classes, SysUtils, Math, SyncObjs, rf_types, rf_data, rf_network;
+uses Classes, SysUtils, Math, SyncObjs, rf_types, rf_data, rf_network, rf_fourier;
 
 type
   TPopulation = class;
@@ -42,6 +42,7 @@ type
     procedure Breed;
     procedure PublishEpoch;
     procedure RefineChampion;
+    procedure PrepareFourier;
     function ContinueWork: Boolean;
   protected
     procedure Execute; override;
@@ -69,14 +70,14 @@ begin
   try
     SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
     Net := FOwner.FNets[FIndex];
-    FOwner.FData.Bounds(dsTrain, Net.Genome.WindowSize, Net.Horizon, A, B);
+    Net.Bounds(FOwner.FData,dsTrain,A,B);
     Loss := 0; N := 0; Width := Net.Genome.WindowSize * InputFeatures(Net.Genome.InputMode);
     while N < FOwner.FConfig.SamplesPerEpoch do begin
       Count := Min(Net.BatchCapacity, FOwner.FConfig.SamplesPerEpoch - N);
       SetLength(BatchX, Count * Width); SetLength(BatchY, Count);
       for I := 0 to Count - 1 do begin
         if not FOwner.ContinueWork then Exit;
-        if Net.Genome.InputMode = imPriceWindow then begin
+        if Net.Genome.InputMode <> imReturns then begin
           Index := A + FOwner.FCursors[FIndex] mod (B - A + 1);
           FOwner.FCursors[FIndex] := (FOwner.FCursors[FIndex] + 1) mod (B - A + 1);
         end else Index := A + FOwner.FRngs[FIndex].Pick(B - A + 1);
@@ -105,16 +106,18 @@ begin
 end;
 
 procedure TPopulation.PublishWindow(Net: TNeuralNet; Origin: Integer; const X: TVector; Target: Double);
-var Prediction, Actual: Double;
+var Prediction, Actual, Raw: Double;
 begin
   { Nejdriv odhad, pak uceni. Jinak by nam graf gratuloval k opisovani. }
-  Prediction := Net.OutputReturn(FData, Origin, Net.Predict(X));
-  Actual := Net.OutputReturn(FData, Origin, Target);
+  Raw := Net.Predict(X); Prediction := Net.OutputReturn(FData, Origin, Raw);
+  Actual := Net.TargetReturn(FData, Origin, Target);
   FLock.Acquire;
   try
     FSnapshot.WindowOrigin := Origin; FSnapshot.WindowSize := Net.Genome.WindowSize;
     FSnapshot.WindowHorizon := Net.Horizon; FSnapshot.WindowModelID := Net.Genome.ID;
     FSnapshot.WindowMode := Net.Genome.InputMode;
+    FSnapshot.WindowFourier := Net.Genome.Fourier;
+    FSnapshot.WindowQuality := QualityScore(Raw); FSnapshot.WindowActualQuality := QualityScore(Target);
     FSnapshot.WindowInputs := Copy(X, 0, Length(X));
     FSnapshot.WindowPrediction := FData.Bars[Origin].Close * Exp(Clamp(Prediction, -20, 20));
     FSnapshot.WindowTarget := FData.Bars[Origin].Close * Exp(Clamp(Actual, -20, 20));
@@ -122,7 +125,7 @@ begin
 end;
 
 constructor TPopulation.Create(AData: TMarketData; const Config: TRunConfig; InitialChampion: TNeuralNet);
-var A, B: Integer;
+var A, B, History: Integer;
 begin
   inherited Create(True); FreeOnTerminate := False;
   FLock := TCriticalSection.Create;
@@ -144,10 +147,14 @@ begin
   if not Config.TopologyMutation then FCommonWindow := Config.WindowSize;
   if Assigned(InitialChampion) then begin
     FConfig.Horizon := InitialChampion.Horizon; FCommonWindow := InitialChampion.Genome.WindowSize;
+    FConfig.InputMode := InitialChampion.Genome.InputMode; FConfig.Fourier := InitialChampion.Genome.Fourier;
     FConfig.Generations := 0;
-  end;
-  FData.Bounds(dsValidation, FCommonWindow, FConfig.Horizon, A, B);
-  FData.Bounds(dsTest, FCommonWindow, FConfig.Horizon, A, B);
+  end else if FConfig.InputMode = imFourierQuality then FConfig.Fourier := ResolveFourier(Config.Fourier,Config.WindowSize);
+  History := FCommonWindow;
+  if FConfig.InputMode = imFourierQuality then History := Max(History,FConfig.Fourier.HistoryBars);
+  FData.ForecastBounds(dsTrain,FCommonWindow,FConfig.Horizon,History,A,B);
+  FData.ForecastBounds(dsValidation,FCommonWindow,FConfig.Horizon,History,A,B);
+  FData.ForecastBounds(dsTest,FCommonWindow,FConfig.Horizon,History,A,B);
   FSnapshot.WindowOrigin := -1; FSnapshot.Running := True;
   FSnapshot.TotalJobs := Config.Population * Config.Generations * Config.EpochsPerGeneration;
   FSnapshot.MessageText := 'Preparing population';
@@ -181,6 +188,7 @@ begin
     for I := 0 to High(FNets) do begin
       FillChar(G, SizeOf(G), 0);
       G.InputMode := FConfig.InputMode;
+      G.Fourier := FConfig.Fourier;
       G.ID := FNextID; Inc(FNextID); G.ParentID := 0; G.Generation := 1;
       if FConfig.Family = 0 then G.Kind := TNetKind(I mod 3)
       else if FConfig.Family = 5 then G.Kind := TNetKind(I mod 4)
@@ -376,7 +384,7 @@ begin
   Net := FChampion.Clone; Net.TrainingSource := FData.Fingerprint; R := nil;
   try
     SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-    FData.Bounds(dsTrain, Net.Genome.WindowSize, Net.Horizon, A, B);
+    Net.Bounds(FData,dsTrain,A,B);
     SetLength(Order, B - A + 1); for I := 0 to High(Order) do Order[I] := A + I;
     R := TRandomStream.Create(Net.Genome.Seed xor $46554C4C);
     Net.Genome.Rate := Net.Genome.Rate * 0.1;
@@ -460,12 +468,48 @@ begin
   end;
 end;
 
+procedure TPopulation.PrepareFourier;
+var A, B, I, J, Count, History: Integer; Fit: TFourierFit; Mean: Double; Split: TDataSplit;
+begin
+  if FConfig.InputMode <> imFourierQuality then Exit;
+  History := Max(FCommonWindow,FConfig.Fourier.HistoryBars); Mean := 0; Count := 0;
+  FLock.Acquire;
+  try
+    AppendMessage(Format('FT: historie %d svíček / %d harmonických / horizont %d / NN = pouze kvalita celé křivky',
+      [FConfig.Fourier.HistoryBars,FConfig.Fourier.Harmonics,FConfig.Horizon]));
+    AppendMessage('Učení: logit kvality FT. Validace: MSE skóre 0..1 proti průměru z tréninku.');
+  finally FLock.Release; end;
+  for Split := dsTrain to dsValidation do begin
+    FData.ForecastBounds(Split,FCommonWindow,FConfig.Horizon,History,A,B);
+    for I := A to B do begin
+      if not ContinueWork then Exit;
+      Fit := FData.FourierAt(I,FConfig.Horizon,FConfig.Fourier);
+      if Split = dsTrain then begin
+        Mean := Mean+QualityScore(QualityLogit(FData.FourierQuality(I,FConfig.Horizon,Fit,FConfig.Fourier.ToleranceATR)));
+        Inc(Count);
+      end;
+      if ((I-A) mod 32 = 0) or (I=B) then begin
+        FLock.Acquire;
+        try FSnapshot.MessageText := Format('Příprava FT / oddíl %d / %d z %d oken',[Ord(Split)+1,I-A+1,B-A+1]);
+        finally FLock.Release; end;
+      end;
+    end;
+  end;
+  Mean := Mean/Max(1,Count);
+  for J := 0 to High(FNets) do FNets[J].QualityBaseline := Mean;
+  if Assigned(FChampion) then FChampion.QualityBaseline := Mean;
+  FLock.Acquire;
+  try AppendMessage(Format('FT připravena / trénink %d oken / průměrná kvalita %.4f',[Count,Mean]));
+  finally FLock.Release; end;
+end;
+
 procedure TPopulation.Execute;
 var Workers: array of TTrainWorker; Gen, Epoch, Offset, I, Count: Integer;
   Failure: string;
 begin
   FLock.Acquire; try FStartedAt := GetTickCount64; finally FLock.Release; end;
   try
+    PrepareFourier;
     for Gen := 1 to FConfig.Generations do begin
       if not ContinueWork then Break;
       FLock.Acquire;

@@ -4,7 +4,7 @@ unit rf_network;
 
 interface
 
-uses Classes, SysUtils, Math, IniFiles, rf_types, rf_data, rf_lstm, rf_stack, rf_io, rf_checkpoint;
+uses Classes, SysUtils, Math, IniFiles, rf_types, rf_data, rf_lstm, rf_stack, rf_io, rf_checkpoint, rf_fourier;
 
 type
   TContinueCalculation = function: Boolean of object;
@@ -20,6 +20,7 @@ type
     Genome: TGenome;
     Velocity: TVector;
     PriceScale, VolumeScale: Double;
+    QualityBaseline: Double;
     Horizon: Integer;
     FullTrainingPasses, FullTrainingSamples: Integer;
     TrainingSource: string;
@@ -36,6 +37,9 @@ type
     function TrainBatch(const X, Y: TVector; Count: Integer): Double;
     procedure Sample(Data: TMarketData; Index: Integer; out X: TVector; out Y: Double);
     function OutputReturn(Data: TMarketData; Index: Integer; Value: Double): Double;
+    function TargetReturn(Data: TMarketData; Index: Integer; Value: Double): Double;
+    function RequiredHistory: Integer;
+    procedure Bounds(Data: TMarketData; Split: TDataSplit; out A, B: Integer; CommonWindow: Integer = 0);
     function IsGPU: Boolean;
     function Clone: TNeuralNet;
     function Descendant(const G: TGenome): TNeuralNet;
@@ -64,6 +68,8 @@ begin
     (G.Rate <= 0) or (G.Rate > 0.1) or
     (G.Momentum < 0) or (G.Momentum >= 1) then raise Exception.Create('Invalid network genome');
   Genome := EffectiveGenome(G); PriceScale := 1; VolumeScale := 1; Horizon := 1;
+  QualityBaseline := 0.5;
+  if G.InputMode = imFourierQuality then ValidateFourier(G.Fourier);
   if G.Kind = nkStack then begin
     ValidateTopology(G); Genome.HiddenSize := G.Layers[0].Neurons;
     if G.UseGPU then begin
@@ -111,15 +117,37 @@ begin FStack.Free; FGpu.Free; inherited Destroy; end;
 
 procedure TNeuralNet.Sample(Data: TMarketData; Index: Integer; out X: TVector; out Y: Double);
 begin
-  if Genome.InputMode = imPriceWindow then Data.SampleWindow(Index, Genome.WindowSize, Horizon, X, Y)
+  if Genome.InputMode = imFourierQuality then Data.SampleFourier(Index,Genome.WindowSize,Horizon,Genome.Fourier,X,Y)
+  else if Genome.InputMode = imPriceWindow then Data.SampleWindow(Index, Genome.WindowSize, Horizon, X, Y)
   else Data.Sample(Index, Genome.WindowSize, Horizon, PriceScale, VolumeScale, X, Y);
 end;
 
 function TNeuralNet.OutputReturn(Data: TMarketData; Index: Integer; Value: Double): Double;
+var Fit: TFourierFit;
 begin
-  if Genome.InputMode = imPriceWindow then Result := Data.WindowOutputReturn(Index, Genome.WindowSize, Value)
+  if Genome.InputMode = imFourierQuality then begin
+    Fit := Data.FourierAt(Index,Horizon,Genome.Fourier);
+    Result := Ln(Max(1e-12,Fit.Future[Horizon])/Data.Bars[Index].Close);
+  end else if Genome.InputMode = imPriceWindow then Result := Data.WindowOutputReturn(Index, Genome.WindowSize, Value)
   else Result := Value * PriceScale;
 end;
+
+function TNeuralNet.TargetReturn(Data: TMarketData; Index: Integer; Value: Double): Double;
+var B: TBar;
+begin
+  if Genome.InputMode = imFourierQuality then begin
+    B := Data.Bars[Index+Horizon]; Result := Ln((B.Open+B.High+B.Low+B.Close)/4/Data.Bars[Index].Close);
+  end else Result := OutputReturn(Data,Index,Value);
+end;
+
+function TNeuralNet.RequiredHistory: Integer;
+begin
+  Result := Genome.WindowSize;
+  if Genome.InputMode = imFourierQuality then Result := Max(Result,Genome.Fourier.HistoryBars);
+end;
+
+procedure TNeuralNet.Bounds(Data: TMarketData; Split: TDataSplit; out A, B: Integer; CommonWindow: Integer);
+begin Data.ForecastBounds(Split,Max(Genome.WindowSize,CommonWindow),Horizon,RequiredHistory,A,B); end;
 
 function TNeuralNet.GetWeights: TVector;
 begin
@@ -329,7 +357,7 @@ begin
   Result.Velocity := Copy(Velocity, 0, Length(Velocity));
   end;
   Result.PriceScale := PriceScale; Result.VolumeScale := VolumeScale;
-  Result.Horizon := Horizon; Result.TrainingSource := TrainingSource;
+  Result.Horizon := Horizon; Result.TrainingSource := TrainingSource; Result.QualityBaseline := QualityBaseline;
   Result.FullTrainingPasses := FullTrainingPasses; Result.FullTrainingSamples := FullTrainingSamples;
   except Result.Free; raise; end;
 end;
@@ -342,7 +370,7 @@ begin
   end else begin
     Result := TNeuralNet.Create(G);
     Result.PriceScale := PriceScale; Result.VolumeScale := VolumeScale;
-    Result.Horizon := Horizon; Result.TrainingSource := TrainingSource;
+    Result.Horizon := Horizon; Result.TrainingSource := TrainingSource; Result.QualityBaseline := QualityBaseline;
   end;
 end;
 
@@ -373,6 +401,11 @@ begin
     F.WriteString('Network', 'Format', 'REMIND-NN-3');
     F.WriteInteger('Network', 'FeatureVersion', FeatureVersion + Ord(Genome.InputMode));
     F.WriteString('Network', 'InputDescription', InputModeName(Genome.InputMode));
+    if Genome.InputMode = imFourierQuality then begin
+      WriteFourier(F,Genome.Fourier);
+      F.WriteString('Fourier','QualityBaseline',RealText(QualityBaseline));
+      F.WriteString('Fourier','Target','logit(1/(1+(curve_RMSE/(past_ATR14*tolerance))^2))');
+    end;
     F.WriteInteger('Network', 'Kind', Ord(Genome.Kind));
     F.WriteInteger('Network', 'Window', Genome.WindowSize);
     F.WriteInteger('Network', 'Hidden', Genome.HiddenSize);
@@ -420,13 +453,14 @@ begin
     if Binary then F := TIniFile.Create(Header) else F := TMemIniFile.Create(FileName);
     ModelFormat := F.ReadString('Network', 'Format', '');
     if ((ModelFormat <> 'REMIND-NN-1') and (ModelFormat <> 'REMIND-NN-2') and (ModelFormat <> 'REMIND-NN-3')) or
-      not (F.ReadInteger('Network', 'FeatureVersion', 0) in [1,2]) then
+      not (F.ReadInteger('Network', 'FeatureVersion', 0) in [1,2,3]) then
       raise Exception.Create('Unsupported model format');
     if Binary <> (ModelFormat = 'REMIND-NN-3') then raise Exception.Create('Checkpoint header/container mismatch');
     K := F.ReadInteger('Network', 'Kind', -1);
     if (K < 0) or (K > Ord(High(TNetKind))) then raise Exception.Create('Invalid model family');
     FillChar(G, SizeOf(G), 0);
     G.InputMode := TInputMode(F.ReadInteger('Network', 'FeatureVersion', 1) - 1);
+    if G.InputMode = imFourierQuality then G.Fourier := ReadFourier(F);
     G.Kind := TNetKind(K); G.WindowSize := F.ReadInteger('Network', 'Window', 0);
     G.HiddenSize := F.ReadInteger('Network', 'Hidden', 0);
     G.ID := F.ReadInteger('Network', 'ID', 0); G.ParentID := F.ReadInteger('Network', 'Parent', 0);
@@ -459,6 +493,10 @@ begin
       if (Result.Horizon < 1) or (Result.Horizon > 256) or
         (Result.PriceScale <= 0) or (Result.VolumeScale <= 0) then raise Exception.Create('Invalid model scaling / horizon');
       Result.TrainingSource := F.ReadString('Network', 'Source', '');
+      if G.InputMode = imFourierQuality then begin
+        Result.QualityBaseline := ReadReal(F.ReadString('Fourier','QualityBaseline','0.5'));
+        if (Result.QualityBaseline < 0) or (Result.QualityBaseline > 1) then raise Exception.Create('Invalid FT quality baseline');
+      end;
       if F.ReadInteger('Network', 'Parameters', -1) <> Result.ParameterCount then
         raise Exception.Create('Model parameter count mismatch');
       if Binary then begin
@@ -485,10 +523,10 @@ end;
 
 function Evaluate(Net: TNeuralNet; Data: TMarketData; Split: TDataSplit; Limit: Integer;
   CommonWindow: Integer; ContinueCalculation: TContinueCalculation): TMetrics;
-var A, B, I, J, Count, Width, Step, N, Correct, Origin: Integer; X, Batch, Targets, Predictions: TVector; Y, P: Double;
+var A, B, I, J, Count, Width, Step, N, Correct, Origin: Integer; X, Batch, Targets, Predictions: TVector; Y, P, Baseline: Double;
 begin
   FillChar(Result, SizeOf(Result), 0);
-  Data.Bounds(Split, Max(Net.Genome.WindowSize, CommonWindow), Net.Horizon, A, B);
+  Net.Bounds(Data,Split,A,B,CommonWindow);
   Step := 1; if Limit > 0 then Step := Max(1, (B - A + 1) div Limit);
   I := A; N := 0; Correct := 0;
   Width := Net.Genome.WindowSize * InputFeatures(Net.Genome.InputMode);
@@ -503,11 +541,18 @@ begin
     Predictions := Net.PredictBatch(Batch, Count);
     for J := 0 to Count - 1 do begin
       Origin := I - (Count - J) * Step;
-      P := Net.OutputReturn(Data, Origin, Predictions[J]) / Net.PriceScale;
-      Y := Net.OutputReturn(Data, Origin, Targets[J]) / Net.PriceScale;
+      Baseline := 0;
+      if Net.Genome.InputMode = imFourierQuality then begin
+        P := QualityScore(Predictions[J]); Y := QualityScore(Targets[J]); Baseline := Net.QualityBaseline;
+      end else begin
+        P := Net.OutputReturn(Data, Origin, Predictions[J]) / Net.PriceScale;
+        Y := Net.TargetReturn(Data, Origin, Targets[J]) / Net.PriceScale;
+      end;
       Result.MSE := Result.MSE + Sqr(P - Y);
-      Result.MAE := Result.MAE + Abs(P - Y); Result.BaselineMSE := Result.BaselineMSE + Sqr(Y);
-      if ((P > 0) and (Y > 0)) or ((P < 0) and (Y < 0)) then Inc(Correct);
+      Result.MAE := Result.MAE + Abs(P - Y); Result.BaselineMSE := Result.BaselineMSE + Sqr(Y-Baseline);
+      if Net.Genome.InputMode = imFourierQuality then begin
+        if (P >= Net.Genome.Fourier.AcceptQuality) = (Y >= Net.Genome.Fourier.AcceptQuality) then Inc(Correct);
+      end else if ((P > 0) and (Y > 0)) or ((P < 0) and (Y < 0)) then Inc(Correct);
       Inc(N);
     end;
   end;

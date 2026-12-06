@@ -15,9 +15,10 @@ type
     ProjectionTitle: string;
     Symbol, PeriodName, Status, ModelName, ModelKey: string;
     Live, Fresh, Partial, HasForecast, Synthetic: Boolean;
-    WindowSize, Horizon, PeriodSeconds: Integer;
+    WindowSize, Horizon, PeriodSeconds, FourierHistory: Integer;
     InputMode: TInputMode;
     Bid, Ask, Price, Forecast, ReturnBP, TickAge: Double;
+    Quality, QualityThreshold: Double;
     OriginTime: TDateTime;
     CalculationMS: QWord;
   end;
@@ -98,7 +99,7 @@ begin
     (Value.PeriodName <> FFrame.PeriodName) or (Value.Live <> FFrame.Live) or
     not Value.HasForecast then FTrace := nil;
   DataChanged := (Value.Bid <> FFrame.Bid) or (Value.Ask <> FFrame.Ask) or
-    (Value.Forecast <> FFrame.Forecast) or (Value.OriginTime <> FFrame.OriginTime);
+    (Value.Forecast <> FFrame.Forecast) or (Value.Quality <> FFrame.Quality) or (Value.OriginTime <> FFrame.OriginTime);
   if Value.Live and Value.Fresh and Value.HasForecast and
     (DataChanged or (Length(FTrace) = 0)) then begin
     FLastChange := ClockNow;
@@ -109,6 +110,7 @@ begin
     for I := 0 to N - 1 do FTrace[I] := FTrace[I + First];
     SetLength(FTrace, N + 1);
     FTrace[N].Received := ClockNow; FTrace[N].Value := Value.ReturnBP;
+    if Value.InputMode = imFourierQuality then FTrace[N].Value := 100*Value.Quality;
   end;
   { Zadny ukazatel do ziveho trhu. Referencni citani je levnejsi nez seance s debuggerem. }
   FFrame := Value;
@@ -168,7 +170,8 @@ begin
   StatusColor := Gold; if F.Live and F.Fresh then StatusColor := UpColor;
 
   Rule(24, 18, 60, 18, Cyan, 2);
-  Ink(72, 10, 'NEURAL  /  PREDICTION', 12, Muted, True);
+  if F.InputMode = imFourierQuality then Ink(72,10,'FOURIER  /  NEURAL QUALITY',12,Muted,True)
+  else Ink(72, 10, 'NEURAL  /  PREDICTION', 12, Muted, True);
   CaptionText := F.Symbol; if CaptionText = '' then CaptionText := 'PREDIKCE';
   Ink(24, 35, CaptionText, 29, Pale, True);
   Ink(24, 70, F.PeriodName + '   /   ' + F.ModelName, 12, Muted);
@@ -186,10 +189,15 @@ begin
   if F.HasForecast then S := PriceText(F.Forecast) else S := '—';
   Ink(24 + Mid, 133, S, 30, Gold);
   if Length(F.Average) > 0 then S := 'OD SOUČASNÉ MA' else S := 'OD VSTUPNÍ CENY';
+  if F.InputMode = imFourierQuality then S := 'NN / KVALITA FT';
   Ink(24 + 2 * Mid, 112, S, 10, Muted, True);
   C := UpColor; if F.ReturnBP < 0 then C := DownColor;
   if F.HasForecast then ChangeText := SignedText(F.ReturnBP) else ChangeText := '—';
-  Ink(24 + 2 * Mid, 133, ChangeText + ' bp', 28, C);
+  if F.InputMode = imFourierQuality then begin
+    C := DownColor; if F.Quality >= F.QualityThreshold then C := UpColor;
+    S := '—'; if F.HasForecast then S := FormatFloat('0.0',100*F.Quality)+' / 100';
+    Ink(24+2*Mid,133,S,28,C);
+  end else Ink(24 + 2 * Mid, 133, ChangeText + ' bp', 28, C);
 
   Block(Side, 108, W - 24, H - 31, Surface);
   Block(Side, 108, Side + 3, 151, StatusColor);
@@ -202,6 +210,20 @@ begin
   Ink(Side + 18, 143, S, 10, Muted);
 
   CX := Side + (W - 24 - Side) / 2; CY := 253;
+  if (F.InputMode = imFourierQuality) and (Length(F.FutureCurve)>1) then begin
+    Ink(Side+18,177,'DETAIL FT / VLASTNÍ CENOVÁ OSA',10,Gold,True);
+    Lo := F.FutureCurve[0]; Hi := Lo;
+    for I := 1 to High(F.FutureCurve) do begin Lo := Min(Lo,F.FutureCurve[I]); Hi := Max(Hi,F.FutureCurve[I]); end;
+    Span := Max(1e-8,Hi-Lo);
+    for I := 0 to 4 do Rule(Side+18,210+I*26,W-42,210+I*26,Grid);
+    for I := 1 to High(F.FutureCurve) do begin
+      X := Side+18+(I-1)*(W-Side-60)/High(F.FutureCurve); X2 := Side+18+I*(W-Side-60)/High(F.FutureCurve);
+      Y := 314-(F.FutureCurve[I-1]-Lo)*104/Span; Y2 := 314-(F.FutureCurve[I]-Lo)*104/Span;
+      Rule(X,Y,X2,Y2,Gold,2);
+    end;
+    Ink(Side+18,194,PriceText(Hi),10,Muted); Ink(Side+18,320,PriceText(Lo),10,Muted);
+    Ink(W-130,320,'+'+IntToStr(F.Horizon)+' svíček',10,Muted);
+  end else begin
   Ring(CX, CY, 74, Grid); Ring(CX, CY, 64, $52432E);
   for I := 0 to 47 do begin
     Angle := I * Pi / 24;
@@ -224,15 +246,17 @@ begin
     S := 'BEZ SÍTĚ'; if F.WindowSize > 0 then S := 'ČEKÁM';
     Ink(CX - 30, CY - 8, S, 12, Muted);
   end;
+  end;
 
   if F.HasForecast then begin
     TargetTime := F.OriginTime + (F.Horizon + 1) * F.PeriodSeconds / 86400;
-    if FFrame.InputMode = imPriceWindow then Ink(Side + 18, 347, 'CÍL / OHLC4 SVÍČKY', 10, Muted)
+    if FFrame.InputMode <> imReturns then Ink(Side + 18, 347, 'CÍL / OHLC4 SVÍČKY', 10, Muted)
     else Ink(Side + 18, 347, 'CÍL / CLOSE SVÍČKY', 10, Muted);
     Ink(Side + 18, 365, FormatDateTime('dd.mm. hh:nn', TargetTime) + ' / čas dat', 15, Gold);
     Ink(Side + 18, 394, 'Vstup: ' + PriceText(F.Price), 12, Pale);
     S := 'uzavřená svíčka'; if F.Partial then S := 'vznikající svíčka';
     Ink(Side + 18, 415, S + ' / ' + IntToStr(F.WindowSize) + ' kroků', 11, Muted);
+    if F.InputMode = imFourierQuality then Ink(Side+18,437,Format('FT historie %d / práh NN %.1f',[F.FourierHistory,100*F.QualityThreshold]),10,Muted);
   end else begin
     S := 'Načti nebo vytrénuj model.';
     if F.WindowSize > 0 then S := 'Čekám na vstupní data.';
@@ -241,6 +265,7 @@ begin
 
   LeftX := 83; RightX := Side - 26; TopY := 219;
   BottomY := H - 215; if Features > 5 then BottomY := H - 245;
+  if Features > 9 then BottomY := H - 99 - Features*14;
   if not ShowWindow then BottomY := H - 84;
   NowX := LeftX + (RightX - LeftX) * 0.71;
   Ink(24, 185, '01  /  CENOVÁ TRAJEKTORIE', 11, Muted, True);
@@ -331,6 +356,7 @@ begin
   if ShowWindow then begin
     HeatTop := Round(H - 149); RowStep := 17;
     if Features > 5 then begin HeatTop := Round(H - 190); RowStep := 14; end;
+    if Features > 9 then HeatTop := Round(H-44-Features*14);
     Ink(24, HeatTop - 15, '02  /  PAMĚŤ SÍTĚ', 11, Muted, True);
     Ink(225, HeatTop - 15, 'skutečné vstupy / čas →', 11, Muted);
     Ink(Side - 133, HeatTop - 15, '−', 12, DownColor); Ink(Side - 112, HeatTop - 15, '0', 12, Muted);
@@ -342,7 +368,7 @@ begin
         Ink(24, RowY, FeatureName(F.InputMode, J), 11, Muted);
         for I := 0 to F.WindowSize - 1 do begin
           V := F.Inputs[I * Features + J];
-          if F.InputMode = imPriceWindow then begin if (J < 4) or (J = 8) then V := 2*V-1; end else V := V/3;
+          if F.InputMode <> imReturns then begin if (J < 4) or (J = 8) or (J = 9) then V := 2*V-1; end else V := V/3;
           Level := Round(Clamp(Abs(V), 0, 1) * 145);
           if V >= 0 then C := RGBToColor(28 + Level div 5, 48 + Level, 49 + Level div 2)
           else C := RGBToColor(58 + Level, 38 + Level div 6, 51 + Level div 5);
@@ -371,7 +397,8 @@ begin
       Y2 := RowY + 72 - (Trace[I].Value - Lo) * 42 / Span;
       Rule(X, Y, X2, Y2, Gold, 2);
     end;
-    Ink(Side + 18, RowY + 20, SignedText(Hi) + ' bp', 10, Muted);
+    if F.InputMode = imFourierQuality then Ink(Side+18,RowY+20,FormatFloat('0.0',Hi)+' / 100',10,Muted)
+    else Ink(Side + 18, RowY + 20, SignedText(Hi) + ' bp', 10, Muted);
   end else begin
     S := 'Čekám na další živé odečty.'; if not F.Live then S := 'Historický snímek / bez ticků.';
     Ink(Side + 18, RowY + 39, S, 11, Muted);
@@ -428,6 +455,8 @@ begin
   FStatus.Caption := Value.Status;
   if Value.HasForecast then FStatus.Caption := FStatus.Caption + '  |  predikce ' +
     PriceText(Value.Forecast) + '  |  ' + SignedText(Value.ReturnBP) + ' bp';
+  if Value.HasForecast and (Value.InputMode = imFourierQuality) then
+    FStatus.Caption := FStatus.Caption+Format('  |  FT %d svíček / NN kvalita %.1f / práh %.1f',[Value.FourierHistory,100*Value.Quality,100*Value.QualityThreshold]);
 end;
 
 procedure TPredictionDetail.RefreshClock;

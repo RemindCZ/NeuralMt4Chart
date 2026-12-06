@@ -4,7 +4,7 @@ unit rf_projection;
 
 interface
 
-uses SysUtils, Math, rf_types, rf_data;
+uses SysUtils, Math, rf_types, rf_data, rf_fourier;
 
 type TProjectionMode = (pmPrice, pmSMA, pmEMA);
 
@@ -13,8 +13,32 @@ function ProjectCurve(const Bars: TBars; Origin, Horizon, Period: Integer;
   Mode: TProjectionMode; LogReturn: Double; KnownMA: Double = 0): TVector;
 function SmoothCurve(const Values: TVector; Subdivisions: Integer = 8): TVector;
 function ProjectionName(Mode: TProjectionMode; Period: Integer): string;
+function ProjectFourier(Data: TMarketData; Origin, Horizon, Period: Integer;
+  const Config: TFourierConfig; Mode: TProjectionMode; Subdivisions: Integer = 8): TVector;
 
 implementation
+
+function ProjectFourier(Data: TMarketData; Origin, Horizon, Period: Integer;
+  const Config: TFourierConfig; Mode: TProjectionMode; Subdivisions: Integer): TVector;
+var Fit: TFourierFit; Values, History: TVector; I: Integer; Sum, Alpha: Double;
+begin
+  if (Subdivisions < 1) or (Subdivisions > 64) or (Period < 1) then raise Exception.Create('Invalid Fourier projection settings');
+  Fit := Data.FourierAt(Origin,Horizon,Config);
+  if Mode = pmPrice then Exit(FourierSegment(Fit,0,-1.0/Subdivisions,Horizon*Subdivisions+1));
+  Result := nil; if Origin < Period-1 then Exit;
+  History := MovingAverage(Data.Bars,Origin,Period,Mode);
+  SetLength(Values,Horizon+1); Values[0] := History[Origin]; Sum := 0; Alpha := 2.0/(Period+1);
+  if Mode = pmSMA then for I := Origin-Period+1 to Origin do Sum := Sum+Data.Bars[I].Close;
+  for I := 1 to Horizon do begin
+    if Mode = pmEMA then Values[I] := Alpha*Fit.Future[I]+(1-Alpha)*Values[I-1]
+    else begin
+      Sum := Sum+Fit.Future[I];
+      if I <= Period then Sum := Sum-Data.Bars[Origin+I-Period].Close else Sum := Sum-Fit.Future[I-Period];
+      Values[I] := Sum/Period;
+    end;
+  end;
+  Result := SmoothCurve(Values,Subdivisions);
+end;
 
 function ProjectionName(Mode: TProjectionMode; Period: Integer): string;
 begin

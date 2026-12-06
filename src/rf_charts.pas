@@ -22,7 +22,7 @@ type
   TForecastChart = class(TCustomControl)
   public
     Market: TMarketData;
-    CursorIndex, WindowLength, Horizon: Integer;
+    CursorIndex, WindowLength, Horizon, ContextLength: Integer;
     ShowWindow, HasForecast: Boolean;
     ForecastPrice, TargetPrice: Double;
     HasTarget: Boolean;
@@ -112,6 +112,10 @@ begin
     Canvas.Rectangle(X - 2, PY(WHigh) - 3, X2 + 3, PY(WLow) + 3);
     Canvas.Brush.Style := bsSolid; Canvas.Pen.Width := 1;
     Canvas.Font.Color := Green; Canvas.TextOut(X + UI(Self,4), R.Top + UI(Self,5), 'VSTUPNÍ OKNO / ' + IntToStr(WindowLength));
+    if ContextLength > 0 then begin
+      Canvas.Font.Color := Amber;
+      Canvas.TextOut(R.Left+UI(Self,4),R.Top+UI(Self,23),'FT KONTEXT / '+IntToStr(ContextLength)+' svíček');
+    end;
   end;
   Canvas.Brush.Color := Bg; Canvas.Font.Name := 'Consolas'; Canvas.Font.Height := -UI(Self,12);
   for I := 0 to 5 do begin
@@ -171,7 +175,7 @@ begin
       Canvas.TextOut(UI(Self,16), Y - 1, FeatureName(InputMode, J));
       for I := 0 to WindowLength - 1 do begin
         V := Inputs[I * Features + J];
-        if InputMode = imPriceWindow then begin if (J < 4) or (J = 8) then V := 2 * V - 1; end else V := V / 3;
+        if InputMode <> imReturns then begin if (J < 4) or (J = 8) or (J = 9) then V := 2 * V - 1; end else V := V / 3;
         Level := Round(Clamp(Abs(V), 0, 1) * 170);
         if V >= 0 then C := RGBToColor(25, 45 + Level, 45 + Level div 2)
         else C := RGBToColor(60 + Level, 35, 40);

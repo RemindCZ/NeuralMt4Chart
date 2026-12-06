@@ -25,6 +25,11 @@ double MathExp(double a){return std::exp(a);}
 double MathLog(double a){return std::log(a);}
 double MathSin(double a){return std::sin(a);}
 double MathCos(double a){return std::cos(a);}
+double MathArccos(double a){return std::acos(a);}
+double MathSqrt(double a){return std::sqrt(a);}
+double MathAbs(double a){return std::abs(a);}
+double MathFloor(double a){return std::floor(a);}
+bool MathIsValidNumber(double a){return std::isfinite(a);}
 template<class T> void ArrayResize(std::vector<T>&a,int n){a.resize(n);}
 template<class T> void ArrayInitialize(std::vector<T>&a,T v){std::fill(a.begin(),a.end(),v);}
 template<class T> void ArrayCopy(std::vector<T>&a,const std::vector<T>&b){a=b;}
@@ -75,9 +80,21 @@ for path in sorted(fixtures.glob('portable-*.mqh')):
     tolerance = '1e-5' if gpu else '1e-11'
     body.append(f' std::cout << "portable-{number} max error=" << error << "\\n";'
                 f' if(error>{tolerance}) throw std::runtime_error("MT5 parity case {number}");\n')
-    body.append('std::vector<double> close={1,2,3,4,5,6,7,8},curve;'
-                'NNProject(close,7,12,3,1,0,curve);'
-                'if(std::abs(curve[1]-23.0/3)>1e-12 || curve[12]!=8) throw std::runtime_error("SMA projection"); ++checks;\n')
+    if '#define NNInputMode 2' not in source:
+        body.append('std::vector<double> close={1,2,3,4,5,6,7,8},curve;'
+                    'NNProject(close,7,12,3,1,0,curve);'
+                    'if(std::abs(curve[1]-23.0/3)>1e-12 || curve[12]!=8) throw std::runtime_error("SMA projection"); ++checks;\n')
+    curve_path = path.with_suffix('.curve.csv')
+    if curve_path.exists():
+        with curve_path.open(encoding='utf-8-sig') as f:
+            for origin, mode, *values in csv.reader(f, delimiter=';'):
+                body.append('{ std::vector<double> x,curve,expected={' + ','.join(values) + '};'
+                            f' NNBuildFeatures({origin},rawOpen,rawHigh,rawLow,rawClose,rawVolume,rawMinutes,rawDays,x);'
+                            f' NNProject(rawClose,{origin},NNHorizon,20,{mode},0,curve);'
+                            ' for(int j=0;j<(int)expected.size();j++) {'
+                            ' int interval=std::min(j/8,NNHorizon-1); double t=(j-interval*8)/8.0;'
+                            f' if(std::abs(NNProjectedValue(curve,{mode},interval,t)-expected[j])>1e-9)'
+                            ' throw std::runtime_error("FT/MA curve mismatch"); ++checks; } }\n')
     body.append('}\n}\n' + '\n'.join('#undef '+m for m in macros) + '\n')
     parts.append(''.join(body))
     calls.append(f'case{number}::test();')

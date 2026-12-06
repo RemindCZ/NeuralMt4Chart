@@ -36,6 +36,7 @@ var S: TStringList; W: TVector; G: TGenome; I, J, Width, Offset, H, R, Gates: In
   Kinds, Widths, Inputs, Bases, Acts, Line, TempName, Symbol, Timeframe, Source: string;
   Payload: UTF8String;
   At: Integer; Output: TFileStream;
+  FT: TFourierConfig;
   procedure Append(var List: string; Value: Integer);
   begin if List <> '' then List := List + ','; List := List + IntToStr(Value); end;
   procedure Define(const Name, Value: string);
@@ -48,7 +49,15 @@ begin
     S.Add('// NeuralMt4Chart - remind.cz / frozen champion #' + IntToStr(G.ID));
     S.Add('// Full training passes: ' + IntToStr(Net.FullTrainingPasses) +
       '; samples in each complete pass: ' + IntToStr(Net.FullTrainingSamples));
-    S.Add('// MA is derived from a log-linear price scenario ending at the NN horizon target.');
+    FT := DefaultFourierConfig;
+    if G.InputMode = imFourierQuality then begin
+      FT := G.Fourier;
+      S.Add('// FT predicts OHLC4; NN output is the logit of whole-curve quality. Quality never scales the price curve.');
+    end else S.Add('// MA is derived from a log-linear price scenario ending at the NN horizon target.');
+    Define('NNFTHistory',IntToStr(FT.HistoryBars)); Define('NNFTHarmonics',IntToStr(FT.Harmonics));
+    Define('NNFTWeight',IntToStr(FT.WeightMode)); Define('NNFTIterations',IntToStr(FT.MaxIterations));
+    Define('NNFTHalfLife',RealText(FT.HalfLife)); Define('NNFTTolerance',RealText(FT.ToleranceATR));
+    Define('NNFTThreshold',RealText(FT.AcceptQuality)); Define('NNFTBaseline',RealText(Net.QualityBaseline));
     Define('NNInputMode', IntToStr(Ord(G.InputMode)));
     Define('NNFeatureCount', IntToStr(InputFeatures(G.InputMode)));
     S.Add('// Input: ' + InputModeName(G.InputMode));

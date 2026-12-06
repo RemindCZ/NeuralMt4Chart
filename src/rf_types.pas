@@ -11,6 +11,7 @@ const
   MaxPopulation = 32;
   FeatureVersion = 1;
   WindowFeatureCount = 9;
+  FourierFeatureCount = 16;
   MaxWindowSize = 1024;
   MaxHiddenLayers = 32;
   MaxLayerNeurons = 512;
@@ -27,7 +28,11 @@ type
   end;
   TLayerSpecs = array[0..MaxHiddenLayers - 1] of TLayerSpec;
   TDataSplit = (dsTrain, dsValidation, dsTest);
-  TInputMode = (imReturns, imPriceWindow);
+  TInputMode = (imReturns, imPriceWindow, imFourierQuality);
+  TFourierConfig = record
+    HistoryBars, WindowMultiplier, Harmonics, WeightMode, MaxIterations: Integer;
+    HalfLife, ToleranceATR, AcceptQuality: Double;
+  end;
   TGenome = record
     ID, ParentID, Generation, WindowSize, HiddenSize: Integer;
     Kind: TNetKind;
@@ -37,6 +42,7 @@ type
     Layers: TLayerSpecs;
     UseGPU: Boolean;
     InputMode: TInputMode;
+    Fourier: TFourierConfig;
   end;
   TRandomStream = class
   private
@@ -63,6 +69,7 @@ type
     Population, Workers, Generations, EpochsPerGeneration, SamplesPerEpoch: Integer;
     WindowSize, HiddenSize, Horizon: Integer;
     InputMode: TInputMode;
+    Fourier: TFourierConfig;
     ChampionPasses: Integer;
     Seed: LongWord;
     Rate, Mutation: Double;
@@ -90,10 +97,17 @@ type
     WindowOrigin, WindowSize, WindowHorizon, WindowModelID: Integer;
     WindowMode: TInputMode;
     WindowPrediction, WindowTarget: Double;
+    WindowQuality, WindowActualQuality: Double;
+    WindowFourier: TFourierConfig;
     WindowInputs: TVector;
   end;
 
 function DefaultRunConfig: TRunConfig;
+function DefaultFourierConfig: TFourierConfig;
+function ResolveFourier(const C: TFourierConfig; WindowSize: Integer): TFourierConfig;
+procedure ValidateFourier(const C: TFourierConfig);
+function QualityScore(Logit: Double): Double;
+function QualityLogit(Score: Double): Double;
 function InputFeatures(Mode: TInputMode): Integer;
 function FeatureName(Mode: TInputMode; Index: Integer): string;
 function InputModeName(Mode: TInputMode): string;
@@ -114,22 +128,71 @@ function Clamp(X, Lo, Hi: Double): Double;
 
 implementation
 
+function DefaultFourierConfig: TFourierConfig;
+begin
+  Result.HistoryBars := 512; Result.WindowMultiplier := 0;
+  Result.Harmonics := 12; Result.WeightMode := 1; Result.MaxIterations := 32;
+  Result.HalfLife := 240; Result.ToleranceATR := 1; Result.AcceptQuality := 0.5;
+end;
+
+procedure ValidateFourier(const C: TFourierConfig);
+begin
+  if (C.HistoryBars < 32) or (C.HistoryBars > 32768) or
+    (C.WindowMultiplier < 0) or (C.WindowMultiplier > 100) or
+    (C.Harmonics < 1) or (C.Harmonics > 200) or
+    (C.WeightMode < 0) or (C.WeightMode > 4) or
+    (C.MaxIterations < 4) or (C.MaxIterations > 256) or
+    not Finite(C.HalfLife) or (C.HalfLife < 1) or
+    not Finite(C.ToleranceATR) or (C.ToleranceATR < 0.01) or (C.ToleranceATR > 100) or
+    not Finite(C.AcceptQuality) or (C.AcceptQuality < 0) or (C.AcceptQuality > 1) then
+    raise Exception.Create('Neplatné nastavení Fourierovy predikce');
+end;
+
+function ResolveFourier(const C: TFourierConfig; WindowSize: Integer): TFourierConfig;
+begin
+  Result := C;
+  if C.WindowMultiplier > 0 then Result.HistoryBars := WindowSize * C.WindowMultiplier;
+  { Historie FT se zmrazi pro cely experiment. Mutace okna NN ji nesmi prepisovat. }
+  ValidateFourier(Result);
+end;
+
+function QualityScore(Logit: Double): Double;
+begin
+  if Logit >= 0 then Result := 1 / (1 + Exp(-Logit))
+  else begin Logit := Exp(Logit); Result := Logit / (1 + Logit); end;
+end;
+
+function QualityLogit(Score: Double): Double;
+begin
+  Score := Clamp(Score, 0.0001, 0.9999);
+  Result := Ln(Score / (1 - Score));
+end;
+
 function InputFeatures(Mode: TInputMode): Integer;
 begin
-  if Mode = imPriceWindow then Result := WindowFeatureCount else Result := FeatureCount;
+  case Mode of
+    imPriceWindow: Result := WindowFeatureCount;
+    imFourierQuality: Result := FourierFeatureCount;
+    else Result := FeatureCount;
+  end;
 end;
 
 function FeatureName(Mode: TInputMode; Index: Integer): string;
 const OldNames: array[0..4] of string = ('log C', 'body', 'range', 'd VOL', 'C pos.');
   WindowNames: array[0..8] of string = ('OPEN', 'HIGH', 'LOW', 'CLOSE', 'sin hod', 'cos hod', 'sin den', 'cos den', 'log VOL');
+  FourierNames: array[0..6] of string = ('FT fit', 'FT chyba', 'FT budoucí', 'FT sklon', 'FT RMSE', 'FT harmon.', 'FT frekv.');
 begin
-  if Mode = imPriceWindow then Result := WindowNames[Index mod WindowFeatureCount]
+  if Mode = imFourierQuality then begin
+    Index := Index mod FourierFeatureCount;
+    if Index < 9 then Result := WindowNames[Index] else Result := FourierNames[Index - 9];
+  end else if Mode = imPriceWindow then Result := WindowNames[Index mod WindowFeatureCount]
   else Result := OldNames[Index mod FeatureCount];
 end;
 
 function InputModeName(Mode: TInputMode): string;
 begin
-  if Mode = imPriceWindow then Result := 'Posuvné OHLC okno / cena OHLC4'
+  if Mode = imFourierQuality then Result := 'Fourierova křivka / NN hodnotí kvalitu FT'
+  else if Mode = imPriceWindow then Result := 'Posuvné OHLC okno / cena OHLC4'
   else Result := 'Výnosové příznaky / close';
 end;
 
@@ -167,6 +230,7 @@ begin
   Result.SamplesPerEpoch := 128;
   Result.WindowSize := 250;
   Result.InputMode := imPriceWindow;
+  Result.Fourier := DefaultFourierConfig;
   Result.HiddenSize := 12;
   Result.Horizon := 13;
   Result.ChampionPasses := 5;

@@ -230,3 +230,33 @@ a popsané stupnice; poslední bod obou řad je vykreslen. Přehled populace
 ukazuje skill na čtyři desetinná místa. Krátký kontrolní běh dokončil 2/2
 úplné průchody a přehled správně uvedl checkpoint po prvním průchodu.
 Kontrolní instance byla ukončena, původní běžící aplikace nebyla měněna.
+
+OVĚŘENÍ FOURIEROVA REŽIMU 0.10.0
+Win64 FPC 3.2.2: 384 CPU kontrol; CUDA DLL 20300: 486 kontrol.
+Win32 FPC 3.0.0: 384 CPU kontrol (také s kontrolami rozsahů a přetečení).
+Exportované MQL jádro: 5028 kontrol,
+včetně encoderu FT, všech CPU/GPU topologií a 4053 bodů FT/SMA/EMA.
+Nativní MetaEditor: indikátor BTC i GPU LSTM/GRU model 0 chyb, 0 varování.
+Výstup NN je logit kvality FT; cena je nezávislá Fourierova křivka.
+Testy mění budoucí svíčky, starší FT kontext i NN váhy odděleně.
+
+Pevná integrační zkouška fourier_probe na BTCUSD H1, 16 804 svíček:
+FT 512 svíček, 12 harmonických, exponenciální poločas 240, 32 iterací,
+tolerance 1 ATR, práh NN 0.5. NN okno 24, horizont 12, 4 jedinci,
+4 vlákna, 2 generace po 3 epochách, 256 oken/epochu, seed 2015.
+Šampión GRU(8); dokončeny 2 úplné průchody po 9559 oknech, přijat druhý.
+Tréninkový průměr kvality: 0.3358813454.
+Validace, 3325 počátků: MSE 0.05081820318, baseline 0.06217998180,
+skill 18.27240584 %. Test, 3325 počátků: MSE 0.04870091163,
+baseline 0.06290950976, skill 22.58577151 %.
+Přijato 586 testovacích počátků s průměrnou skutečnou kvalitou 0.5211473;
+odmítnuto 2739 s průměrnou skutečnou kvalitou 0.2984283.
+Nastavení je pevné v probe; test se nepoužívá k jeho automatickému ladění.
+Jde o kvalitu FT, nikoli výnos ani důkaz budoucí predikční schopnosti.
+Tento soubor již byl použit v dřívějších zkouškách projektu.
+
+GUI --smoke --fourier-smoke --prediction-window dokončil populaci,
+úplný průchod, validaci, kalibraci, holdout, checkpoint, F8 a přesnou topologii.
+Při ruční kontrole je oddělené skóre NN, zvětšená FT křivka s vlastní cenovou
+osou a všech 16 vstupních řad. Změna vznikající svíčky je pokryta regresním
+testem bez ručního rušení cache. Brokerový živý účet nebyl při této zkoušce použit.

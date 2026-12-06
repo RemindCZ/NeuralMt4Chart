@@ -3,7 +3,7 @@ program core_tests;
 {$mode objfpc}{$H+}
 
 uses {$ifdef unix}cthreads,{$endif} Classes, SysUtils, Math, DateUtils, IniFiles,
-  rf_types, rf_data, rf_network, rf_population, rf_analysis, rf_lstm, rf_stream, rf_topology, rf_preferences, rf_checkpoint, rf_projection, rf_mt5;
+  rf_types, rf_data, rf_network, rf_population, rf_analysis, rf_lstm, rf_stream, rf_topology, rf_preferences, rf_checkpoint, rf_projection, rf_mt5, rf_fourier;
 
 var Passed: Integer; TestDir: string;
 
@@ -19,6 +19,7 @@ begin
   Result.ID := 1; Result.ParentID := 0; Result.Generation := 1;
   Result.Kind := K; Result.WindowSize := 3; Result.HiddenSize := 3;
   Result.Rate := 0.003; Result.Momentum := 0.8; Result.Seed := 2015;
+  Result.Fourier := DefaultFourierConfig;
 end;
 
 procedure TestGradients(Mode: TInputMode = imReturns);
@@ -273,6 +274,7 @@ begin
     Config.Family := 4; Config.Population := 3; Config.Workers := 2;
     Config.Generations := 2; Config.EpochsPerGeneration := 1; Config.SamplesPerEpoch := 32;
     Config.WindowSize := 4; Config.HiddenSize := 4;
+    Config.InputMode := Mode; Config.Fourier.HistoryBars := 64; Config.Fourier.Harmonics := 4;
     P := TPopulation.Create(Data, Config);
     try
       P.Start; Started := GetTickCount64;
@@ -788,9 +790,9 @@ end;
 procedure TestProjectionAndBatch(GPU: Boolean; ModeInput: TInputMode = imReturns);
 var Data: TMarketData; Net, Loaded: TNeuralNet; G: TGenome; K, I, J, CaseNumber: Integer;
   X, Batch, Expected, Actual, C, Smooth, Old, MA: TVector; Y, Error, Lo, Hi: Double;
-  Rows, Decoded: TStringList; Line, Base: string; Mode: TProjectionMode;
+  Rows, Decoded, Curves: TStringList; Line, Base: string; Mode: TProjectionMode;
 begin
-  Data := TMarketData.Create; Rows := TStringList.Create; Decoded := TStringList.Create;
+  Data := TMarketData.Create; Rows := TStringList.Create; Decoded := TStringList.Create; Curves := TStringList.Create;
   try
     Data.MakeDemo(800, 17);
     for K := 0 to 9 do begin
@@ -798,7 +800,9 @@ begin
       if K < 3 then G := SmallGenome(TNetKind(K)) else G := StackGenome(K - 3, GPU);
       if GPU then CaseNumber := K + 10 else CaseNumber := K;
       G.InputMode := ModeInput;
+      G.Fourier := DefaultFourierConfig; G.Fourier.HistoryBars := 32; G.Fourier.Harmonics := 4;
       if ModeInput = imPriceWindow then Inc(CaseNumber,100);
+      if ModeInput = imFourierQuality then Inc(CaseNumber,200);
       Net := TNeuralNet.Create(G);
       try
         Net.Horizon := 24; Net.PriceScale := Data.PriceScale; Net.VolumeScale := Data.VolumeScale;
@@ -819,12 +823,22 @@ begin
         Base := TestDir + 'portable-' + IntToStr(CaseNumber);
         ExportMT5(Net, Base+'.mqh', pmEMA, 20, True); Rows.SaveToFile(Base+'.csv'); Decoded.SaveToFile(Base+'.decoded.csv');
         ExportMT5(Net, Base+'.mq5', pmEMA, 20);
+        if (ModeInput=imFourierQuality) and (K=0) then begin
+          Curves.Clear;
+          for I := 0 to 6 do for Mode := pmPrice to pmEMA do begin
+            C := ProjectFourier(Data,50+I*73,Net.Horizon,20,G.Fourier,Mode);
+            Line := IntToStr(50+I*73)+';'+IntToStr(Ord(Mode));
+            for J := 0 to High(C) do Line := Line+';'+RealText(C[J]);
+            Curves.Add(Line);
+          end;
+          Curves.SaveToFile(Base+'.curve.csv');
+        end;
         Net.Save(Base+'.rnn'); Loaded := TNeuralNet.Load(Base+'.rnn');
         try Check((Loaded.FullTrainingPasses=3) and (Loaded.FullTrainingSamples=451),'complete training provenance round-trip');
         finally Loaded.Free; end;
       finally Net.Free; end;
     end;
-    if GPU or (ModeInput=imPriceWindow) then Exit;
+    if GPU or (ModeInput<>imReturns) then Exit;
     for I := 0 to High(Data.Bars) do Data.Bars[I].Close := I+1;
     for Mode := pmSMA to pmEMA do begin
       C := ProjectCurve(Data.Bars, 7, 12, 3, Mode, 0);
@@ -846,7 +860,7 @@ begin
       for J:=0 to 8 do Error:=Max(Error,Max(Lo-Smooth[I*8+J],Smooth[I*8+J]-Hi));
     end;
     Check((Length(Smooth)=33) and (Smooth[0]=10) and (Smooth[32]=9) and (Error<1e-12),'smooth interpolation preserves knots and does not overshoot');
-  finally Decoded.Free; Rows.Free; Data.Free; end;
+  finally Curves.Free; Decoded.Free; Rows.Free; Data.Free; end;
 end;
 
 procedure TestHoldoutPrecision;
@@ -951,16 +965,100 @@ begin
   finally Rows.Free; Loaded.Free; N.Free; D.Free; end;
 end;
 
+procedure TestFourierQuality;
+var D: TMarketData; C, Resolved: TFourierConfig; G: TGenome; N, Loaded, Best: TNeuralNet;
+  F, Changed: TFourierFit; Values, X, X2, Curve, Dense: TVector; I, J, A, B: Integer;
+  Y, Y2, Q, Error, Actual, MSE, Base: Double; Metrics: TMetrics; Rows: TStringList;
+  Config: TRunConfig; Run: TPopulation; S: TRunSnapshot; Started: QWord; Bad: Boolean; Report: TBacktest;
+begin
+  C := DefaultFourierConfig; C.HistoryBars := 128; C.Harmonics := 8; C.WeightMode := 0;
+  C.WindowMultiplier := 10; Resolved := ResolveFourier(C,16);
+  Check(Resolved.HistoryBars=160,'FT context supports ten NN windows, resolved once'); C.WindowMultiplier := 0;
+  SetLength(Values,128);
+  for I := 0 to High(Values) do Values[I] := 100+2*Sin(2*Pi*I/24+0.4);
+  F := FitFourier(Values,1,16,C); Error := 0;
+  for I := 1 to 16 do Error := Error+Sqr(F.Future[I]-(100+2*Sin(-2*Pi*I/24+0.4)))/16;
+  Check(Sqrt(Error)<0.2,'harmonic extraction extrapolates an independently specified sine wave');
+  Dense := FourierSegment(F,0,-0.125,129); Error := 0;
+  for I := 0 to High(Dense) do Error := Max(Error,Abs(Dense[I]-FourierValue(F,-I/8)));
+  Check(Error<1e-10,'dense FT curve evaluates actual harmonics at fractional candle positions');
+  for I := 0 to High(Values) do Values[I] := 42;
+  F := FitFourier(Values,1,16,C);
+  Check((Length(F.Frequency)=0) and (F.Future[16]=42) and (F.FitRMSE=0),'constant market yields a finite constant FT without artificial oscillations');
+  D := TMarketData.Create; N := nil; Loaded := nil; Rows := TStringList.Create;
+  try
+    D.MakeDemo(800,17); G := SmallGenome(nkRNN); G.WindowSize := 8; G.InputMode := imFourierQuality; G.Fourier := C;
+    N := TNeuralNet.Create(G); N.Horizon := 10; N.QualityBaseline := 0.37;
+    N.Sample(D,300,X,Y); F := D.FourierAt(300,10,C); Error := 0;
+    for I := 1 to 10 do begin
+      with D.Bars[300+I] do Actual := (Open+High+Low+Close)/4;
+      Error := Error+Sqr(F.Future[I]-Actual)/10;
+    end;
+    Q := 1/(1+Error/Sqr(F.Scale*C.ToleranceATR));
+    Check((Length(X)=8*16) and (Abs(QualityScore(Y)-Q)<1e-10),'NN target is the quality of the WHOLE FT curve, normalized by past ATR');
+    for I := 301 to High(D.Bars) do with D.Bars[I] do begin Open:=Open*2; High:=High*2; Low:=Low*2; Close:=Close*2; Volume:=1e9; end;
+    D.InvalidateFourier; N.Sample(D,300,X2,Y2); Changed := D.FourierAt(300,10,C); Error := 0;
+    for I := 0 to High(X) do Error := Max(Error,Abs(X[I]-X2[I]));
+    Check((Error=0) and (Abs(Y-Y2)>0.1),'future changes alter only the label, never NN inputs or their scaling');
+    Check(Changed.Future[10]=F.Future[10],'future changes never alter Fourier extrapolation');
+    D.Bars[190].High := D.Bars[190].High*1.1; D.InvalidateFourier; Changed := D.FourierAt(300,10,C);
+    Check(Abs(Changed.Future[10]-F.Future[10])>1e-10,'FT really reads history much longer than the eight-bar NN window');
+    Curve := ProjectFourier(D,300,10,20,C,pmPrice);
+    for I := 0 to High(N.Weights) do N.Weights[I] := N.Weights[I]+0.1;
+    Dense := ProjectFourier(D,300,10,20,C,pmPrice); Error := 0;
+    for I := 0 to High(Curve) do Error := Max(Error,Abs(Curve[I]-Dense[I]));
+    Check(Error=0,'NN weights and quality cannot flatten or rescale the FT curve');
+    N.Sample(D,High(D.Bars),X,Y); Check((Y=0) and Finite(N.Predict(X)),'live quality inference needs no future labels');
+    F := D.FourierAt(High(D.Bars),10,C);
+    with D.Bars[High(D.Bars)] do begin Close := Close*1.005; High := Max(High,Close); end;
+    N.Sample(D,High(D.Bars),X2,Y2); Changed := D.FourierAt(High(D.Bars),10,C); Error := 0;
+    for I := 0 to High(X) do Error := Max(Error,Abs(X[I]-X2[I]));
+    Check((Error>1e-8) and (Abs(F.Future[10]-Changed.Future[10])>1e-8),'forming-bar ticks invalidate the FT calculation without stale cached predictions');
+    X := X2;
+    N.Save(TestDir+'fourier-model.rnn'); Loaded := TNeuralNet.Load(TestDir+'fourier-model.rnn');
+    Check((Loaded.Genome.InputMode=imFourierQuality) and (Loaded.Genome.Fourier.HistoryBars=128) and
+      (Abs(Loaded.QualityBaseline-0.37)<1e-14) and (Abs(Loaded.Predict(X)-N.Predict(X))<1e-12),'checkpoint preserves FT settings, quality baseline and prediction');
+    Bad := False; try N.Sample(D,100,X,Y); except Bad := True; end;
+    Check(Bad,'insufficient FT context is rejected before accessing bars');
+    D.MakeDemo(800,17); N.Bounds(D,dsTest,A,B); Metrics := Evaluate(N,D,dsTest,0); MSE := 0; Base := 0;
+    for I := A to B do begin
+      N.Sample(D,I,X,Y); Q := QualityScore(Y); MSE := MSE+Sqr(QualityScore(N.Predict(X))-Q); Base := Base+Sqr(Q-0.37);
+    end;
+    Check((Abs(Metrics.MSE-MSE/(B-A+1))<1e-12) and (Abs(Metrics.BaselineMSE-Base/(B-A+1))<1e-12),
+      'FT validation measures quality, not price, against the saved TRAIN-only mean');
+    N.Genome.Fourier.AcceptQuality := 1; Report := RunHoldout(N,D,2,0,Rows);
+    Check(Pos('nn_ft_quality;actual_ft_quality',Rows[0])>0,'holdout exposes quality predictions and labels separately from FT returns');
+    Check((Report.Trades=0) and (Report.NetPercent=0),'rejecting all qualities leaves trading signals flat');
+    Config := DefaultRunConfig; Config.Population:=2; Config.Workers:=2; Config.Generations:=1;
+    Config.EpochsPerGeneration:=1; Config.SamplesPerEpoch:=32; Config.WindowSize:=8; Config.HiddenSize:=4;
+    Config.Horizon:=10; Config.ChampionPasses:=1; Config.InputMode:=imFourierQuality; Config.Fourier:=C;
+    Config.TopologyMutation:=False; Run := TPopulation.Create(D,Config); Best := nil;
+    try
+      Run.Start; Started := GetTickCount64;
+      repeat Sleep(20); S := Run.Snapshot;
+        if GetTickCount64-Started>60000 then begin Run.RequestStop; raise Exception.Create('Fourier population timeout'); end;
+      until S.Finished;
+      Check(S.ErrorText='','parallel FT quality population and full refinement: '+S.ErrorText);
+      Best := Run.ChampionCopy; Check(Assigned(Best),'FT training produces a champion');
+      D.ForecastBounds(dsTrain,8,10,128,A,B); Base := 0;
+      for J := A to B do begin F := D.FourierAt(J,10,C); Base := Base+QualityScore(QualityLogit(D.FourierQuality(J,10,F,C.ToleranceATR))); end;
+      Check(Abs(Best.QualityBaseline-Base/(B-A+1))<1e-12,'parallel workers share the exact train-only quality baseline');
+      Check((S.WindowMode=imFourierQuality) and (S.WindowOrigin+S.WindowHorizon<=D.TrainEnd),'training preview is a causal FT quality sample');
+      Check(S.RefineCompleted=1,'FT champion completes full sliding-window training pass');
+    finally Best.Free; Run.Free; end;
+  finally Rows.Free; Loaded.Free; N.Free; D.Free; end;
+end;
+
 begin
   try
     TestDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'test-data' + DirectorySeparator;
     ForceDirectories(TestDir);
-    TestGradients; TestGradients(imPriceWindow);
+    TestGradients; TestGradients(imPriceWindow); TestGradients(imFourierQuality);
     TestDataAndPersistence;
     TestPopulation;
     TestBridge;
     TestHST;
-    TestStackCPU; TestStackCPU(imPriceWindow);
+    TestStackCPU; TestStackCPU(imPriceWindow); TestStackCPU(imFourierQuality);
     TestStackPopulation(False);
     TestTopologyGraph;
     TestPreferences;
@@ -969,14 +1067,17 @@ begin
     TestValidationThreshold;
     TestHoldoutPrecision;
     TestSlidingWindows;
+    TestFourierQuality;
     TestProjectionAndBatch(False); TestProjectionAndBatch(False,imPriceWindow);
+    TestProjectionAndBatch(False,imFourierQuality);
     TestChampionRefinement;
     TestRefinementPreservesIncumbent;
     if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin
       if FindCmdLineSwitch('require-binary') or FindCmdLineSwitch('-require-binary') then
         Check(LSTMHasBinaryWeights,'binary GPU extension is loaded');
-      TestGPU; TestGPU(imPriceWindow); TestStackGPU; TestBinaryGPU;
+      TestGPU; TestGPU(imPriceWindow); TestGPU(imFourierQuality); TestStackGPU; TestBinaryGPU;
       TestProjectionAndBatch(True); TestProjectionAndBatch(True,imPriceWindow);
+      TestProjectionAndBatch(True,imFourierQuality);
     end;
     WriteLn('PASS: ', Passed, ' checks');
   except on E: Exception do begin WriteLn(E.ClassName, ': ', E.Message); Halt(1); end; end;

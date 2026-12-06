@@ -108,7 +108,9 @@ begin
       else Result := Result + ' / každý krok sekvence';
     end;
     nrBias: Result := 'Konstanta 1 / bias vrstvy ' + IntToStr(V.Layer + 1);
-    nrOutput: if Genome.InputMode = imPriceWindow then
+    nrOutput: if Genome.InputMode = imFourierQuality then
+      Result := 'Lineární výstup: logit kvality FT; zobrazení sigmoid × 100. Žádná cenová predikce NN.'
+      else if Genome.InputMode = imPriceWindow then
       Result := 'Lineární výstup: budoucí OHLC4 normalizované vstupním oknem'
       else Result := 'Lineární výstup: normalizovaný logaritmický výnos za horizont modelu';
     nrPreviousH: Result := Format('Vrstva %d / h[%d,t-1]: předchozí skrytý stav, plná rekurentní matice', [V.Layer + 1, V.Index + 1]);

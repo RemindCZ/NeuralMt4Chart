@@ -7,7 +7,7 @@ interface
 uses Classes, SysUtils, Math, IniFiles, Forms, Controls, Graphics, Dialogs,
   StdCtrls, ExtCtrls, ComCtrls, Grids, Spin, Menus, LCLType, rf_types, rf_data,
   rf_network, rf_population, rf_analysis, rf_charts, rf_stream, rf_focus,
-  rf_topology_view, rf_topology_editor, rf_preferences, rf_ui, rf_projection, rf_mt5;
+  rf_topology_view, rf_topology_editor, rf_preferences, rf_ui, rf_projection, rf_mt5, rf_fourier;
 
 type
   TWorkbench = class(TForm)
@@ -34,6 +34,8 @@ type
     FProgress: TProgressBar;
     FStatus: TStatusBar;
     FFamily, FInputStyle: TComboBox;
+    FFourierConfig: TFourierConfig;
+    FFourierQuality: Double;
     FTrainingChart: TForecastChart;
     FFollowTraining: TCheckBox;
     FLastWindowOrigin, FLastWindowID: Integer;
@@ -66,12 +68,14 @@ type
     procedure SetData(D: TMarketData);
     procedure UpdateDataGrid(Sender: TObject);
     procedure RefreshPreview;
+    procedure AdoptFourierModel;
     procedure RefreshScores;
     procedure RefreshTrainingWindow;
     procedure RefreshForecast(RecalculateHistory: Boolean);
     procedure PublishDetail(CalculationMS: QWord);
     procedure OpenPredictionDetail(Sender: TObject);
     procedure OpenTopology(Sender: TObject);
+    procedure OpenFourier(Sender: TObject);
     procedure ChampionTopologyCopied(Sender: TObject);
     procedure ForecastChanged(Sender: TObject);
     procedure ConnectLive(Sender: TObject);
@@ -202,7 +206,7 @@ begin
     finally D.Free; end;
   end;
   FileName := CommandValue('model');
-  if FileName <> '' then begin FModel := TNeuralNet.Load(FileName); RefreshPreview; end;
+  if FileName <> '' then begin FModel := TNeuralNet.Load(FileName); AdoptFourierModel; RefreshPreview; end;
   if FindCmdLineSwitch('live') or FindCmdLineSwitch('-live') then begin
     ConnectLive(nil); FPages.ActivePage := FLiveTab;
   end;
@@ -315,9 +319,12 @@ begin
   FInputStyle := TComboBox.Create(Self); FInputStyle.Parent := Group;
   FInputStyle.SetBounds(9, 464, 250, 25); FInputStyle.Style := csDropDownList;
   FInputStyle.Items.Add('Výnosy / původní model'); FInputStyle.Items.Add('Posuvné OHLC okno / OHLC4');
+  FInputStyle.Items.Add('Fourier / NN kvalita křivky');
+  FFourierConfig := DefaultFourierConfig;
   FInputStyle.ItemIndex := Ord(Cfg.InputMode);
-  ButtonAt(Self, Group, 'Topologie / vrstvy / genetika…', 9, 515, 250, @OpenTopology);
-  L := LabelAt(Self, Group, 'Výběr na CELÉ VALIDACI.'#10'Závěrečný test zůstává mimo učení.', 9, 554);
+  ButtonAt(Self, Group, 'Fourier / historie / kvalita…', 9, 494, 250, @OpenFourier);
+  ButtonAt(Self, Group, 'Topologie / vrstvy / genetika…', 9, 528, 250, @OpenTopology);
+  L := LabelAt(Self, Group, 'Výběr na CELÉ VALIDACI.'#10'Závěrečný test zůstává mimo učení.', 9, 566);
   L.Font.Size := 8;
   Group := TGroupBox.Create(Self); Group.Parent := Scroll; Group.SetBounds(8, 622, 270, 192);
   Group.Caption := '  Datový soubor / 60 : 20 : 20  '; FDataInfo := MemoIn(Self, Group);
@@ -416,7 +423,10 @@ procedure TWorkbench.OpenTopology(Sender: TObject);
 begin FPages.ActivePage := FTopologyTab; FTopologyEditor.SetWindow(FWindow.Value); end;
 
 procedure TWorkbench.ChampionTopologyCopied(Sender: TObject);
-begin FWindow.Value := FTopologyEditor.WindowSize; FInputStyle.ItemIndex := Ord(FTopologyEditor.InputMode); end;
+begin
+  FWindow.Value := FTopologyEditor.WindowSize; FInputStyle.ItemIndex := Ord(FTopologyEditor.InputMode);
+  if Assigned(FModel) and (FModel.Genome.InputMode=imFourierQuality) then FFourierConfig := FModel.Genome.Fourier;
+end;
 
 procedure TWorkbench.ResizePanels(Sender: TObject);
 begin
@@ -467,7 +477,53 @@ begin
   Result.ChampionPasses := FChampionPasses.Value;
   Result.Seed := FSeed.Value; Result.Rate := FRate.Value; Result.Mutation := FMutation.Value;
   Result.Family := FFamily.ItemIndex; Result.InputMode := TInputMode(FInputStyle.ItemIndex);
+  Result.Fourier := FFourierConfig;
   FTopologyEditor.WriteConfig(Result);
+end;
+
+procedure TWorkbench.OpenFourier(Sender: TObject);
+var D: TForm; HistoryMode, Weight: TComboBox; Bars, Multiple, Harmonics, Iterations: TSpinEdit;
+  HalfLife, Tolerance, Threshold: TFloatSpinEdit; B: TButton; L: TLabel; C: TFourierConfig;
+begin
+  if Busy then Exit;
+  D := TForm.CreateNew(Self);
+  try
+    D.Caption := 'Fourierova křivka / hodnocení neuronovou sítí'; D.Position := poOwnerFormCenter;
+    D.BorderStyle := bsDialog; D.ClientWidth := 600; D.ClientHeight := 420;
+    LabelAt(D,D,'Historie pro výpočet FT',16,16);
+    HistoryMode := TComboBox.Create(D); HistoryMode.Parent := D; HistoryMode.Style := csDropDownList;
+    HistoryMode.SetBounds(16,38,280,26); HistoryMode.Items.Add('Pevný počet svíček'); HistoryMode.Items.Add('Násobek výchozího okna NN');
+    HistoryMode.ItemIndex := Ord(FFourierConfig.WindowMultiplier > 0);
+    Bars := IntControl(D,D,'Svíček FT',16,80,FFourierConfig.HistoryBars,32,32768);
+    Multiple := IntControl(D,D,'Násobek okna NN',162,80,Max(1,FFourierConfig.WindowMultiplier),1,100);
+    if FFourierConfig.WindowMultiplier = 0 then Multiple.Value := 10;
+    Harmonics := IntControl(D,D,'Harmonických',308,80,FFourierConfig.Harmonics,1,200);
+    Iterations := IntControl(D,D,'Iterací / harmonická',454,80,FFourierConfig.MaxIterations,4,256);
+    LabelAt(D,D,'Váhování historie',16,145); Weight := TComboBox.Create(D); Weight.Parent := D;
+    Weight.Style := csDropDownList; Weight.SetBounds(16,167,280,26);
+    Weight.Items.Add('Rovnoměrné'); Weight.Items.Add('Exponenciální'); Weight.Items.Add('Hann'); Weight.Items.Add('Hamming'); Weight.Items.Add('Lineární');
+    Weight.ItemIndex := FFourierConfig.WeightMode;
+    HalfLife := FloatControl(D,D,'Poločas [svíčky]',308,145,FFourierConfig.HalfLife,1,32768,10,0);
+    Tolerance := FloatControl(D,D,'Chyba pro skóre 50 [ATR]',16,216,FFourierConfig.ToleranceATR,0.01,100,0.1,2);
+    Threshold := FloatControl(D,D,'Práh přijetí NN [0–100]',308,216,100*FFourierConfig.AcceptQuality,0,100,1,1);
+    L := LabelAt(D,D,'FT vytváří celou budoucí křivku OHLC4. NN odhaduje pouze její kvalitu.'#10+
+      'Skóre = 100 / (1 + (RMSE celé křivky / (ATR14 × tolerance))²).'#10+
+      'Délka FT se při startu zmrazí; genetika dále mění pouze okno a síť.'#10+
+      'Práh filtruje signál. Tvar ani amplitudu křivky nemění.',16,280);
+    L.AutoSize := False; L.SetBounds(16,280,568,82); L.WordWrap := True;
+    B := TButton.Create(D); B.Parent := D; B.Caption := 'Použít režim FT'; B.SetBounds(300,375,150,30); B.ModalResult := mrOK; B.Default := True;
+    B := TButton.Create(D); B.Parent := D; B.Caption := 'Zrušit'; B.SetBounds(464,375,120,30); B.ModalResult := mrCancel; B.Cancel := True;
+    ScaleDesktopForm(D,PixelsPerInch);
+    if D.ShowModal = mrOK then begin
+    C := FFourierConfig; C.HistoryBars := Bars.Value; C.WindowMultiplier := 0;
+    if HistoryMode.ItemIndex = 1 then C.WindowMultiplier := Multiple.Value;
+    C.Harmonics := Harmonics.Value; C.MaxIterations := Iterations.Value; C.WeightMode := Weight.ItemIndex;
+    C.HalfLife := HalfLife.Value; C.ToleranceATR := Tolerance.Value; C.AcceptQuality := Threshold.Value/100;
+    C := ResolveFourier(C,FWindow.Value); FFourierConfig := C; FInputStyle.ItemIndex := Ord(imFourierQuality);
+    Log(Format('FT: %d svíček / %d harmonických / tolerance %.2f ATR / práh kvality %.1f',[C.HistoryBars,C.Harmonics,C.ToleranceATR,100*C.AcceptQuality]));
+    end;
+  except on E: Exception do ErrorBox(E); end;
+  D.Free;
 end;
 
 procedure TWorkbench.Preferences(SaveIt: Boolean);
@@ -499,13 +555,15 @@ begin
     if SaveIt then begin
       F.WriteInteger('Experiment', 'Family', FFamily.ItemIndex);
       F.WriteInteger('Experiment', 'InputMode', FInputStyle.ItemIndex);
+      WriteFourier(F,FFourierConfig);
       F.WriteInteger('Live', 'ProjectionMode', FProjectionMode.ItemIndex);
       F.WriteString('Experiment', 'Rate', RealText(FRate.Value));
       F.WriteString('Experiment', 'Mutation', RealText(FMutation.Value));
       F.WriteString('Live', 'Folder', FBridgePath.Text);
     end else begin
       FFamily.ItemIndex := Max(0, Min(5, F.ReadInteger('Experiment', 'Family', 0)));
-      FInputStyle.ItemIndex := Max(0, Min(1, F.ReadInteger('Experiment', 'InputMode', 1)));
+      FInputStyle.ItemIndex := Max(0, Min(2, F.ReadInteger('Experiment', 'InputMode', 1)));
+      try FFourierConfig := ReadFourier(F); except FFourierConfig := DefaultFourierConfig; end;
       FProjectionMode.ItemIndex := Max(0, Min(2, F.ReadInteger('Live', 'ProjectionMode', 0)));
       try FRate.Value := ReadReal(F.ReadString('Experiment', 'Rate', '0.003')); except FRate.Value := 0.003; end;
       try FMutation.Value := ReadReal(F.ReadString('Experiment', 'Mutation', '0.12')); except FMutation.Value := 0.12; end;
@@ -659,6 +717,13 @@ begin
   FTrainingChart.CaptionText := Format('POSUVNÉ OKNO / SÍŤ #%d / SVÍČKA %d / %s',
     [FSnapshot.WindowModelID, FSnapshot.WindowOrigin+1, FormatDateTime('dd.mm.yy hh:nn', FData.Bars[FSnapshot.WindowOrigin].Time)]);
   FTrainingChart.DetailText := InputModeName(FSnapshot.WindowMode) + ' / odhad před učebním krokem / bílý kříž: skutečný cíl / TRÉNINK';
+  FTrainingChart.FutureCurve := nil; FTrainingChart.ContextLength := 0;
+  if FSnapshot.WindowMode = imFourierQuality then begin
+    FTrainingChart.ContextLength := FSnapshot.WindowFourier.HistoryBars;
+    FTrainingChart.FutureCurve := ProjectFourier(FData,FSnapshot.WindowOrigin,FSnapshot.WindowHorizon,1,FSnapshot.WindowFourier,pmPrice);
+    FTrainingChart.DetailText := Format('FT: %d svíček / kvalita NN před učením %.1f / skutečná kvalita %.1f / skóre 0–100',
+      [FSnapshot.WindowFourier.HistoryBars,100*FSnapshot.WindowQuality,100*FSnapshot.WindowActualQuality]);
+  end;
   FTrainingChart.Invalidate;
 end;
 
@@ -668,13 +733,25 @@ begin
   if not Assigned(FModel) or not Assigned(FData) then Exit;
   Inc(FModelRevision); FCalibrationRevision := -1;
   FThresholdInfo.Caption := 'Nový model: práh lze vybrat na validační části.';
-  FData.Bounds(dsValidation, FModel.Genome.WindowSize, FModel.Horizon, A, B);
+  FModel.Bounds(FData,dsValidation,A,B);
+  FPrediction.TitleText := '02  /  VALIDAČNÍ PREDIKCE';
+  FPrediction.Subtitle := 'Logaritmické výnosy [bp] / zmrazená nejlepší síť';
+  FPrediction.LegendA := 'predikce'; FPrediction.LegendB := 'skutečnost';
+  if FModel.Genome.InputMode = imFourierQuality then begin
+    FPrediction.TitleText := '02  /  KVALITA FOURIEROVY PREDIKCE';
+    FPrediction.Subtitle := 'Skóre 0–100 / shoda celé budoucí FT křivky s OHLC4';
+    FPrediction.LegendA := 'odhad NN'; FPrediction.LegendB := 'skutečná kvalita FT';
+  end;
   Step := Max(1, (B - A + 1) div 100); I := A; N := 0;
   FPrediction.A := nil; FPrediction.B := nil;
   while I <= B do begin
     FModel.Sample(FData, I, X, Y);
     P := FModel.Predict(X); SetLength(FPrediction.A, N + 1); SetLength(FPrediction.B, N + 1);
-    FPrediction.A[N] := FModel.OutputReturn(FData, I, P) * 10000; FPrediction.B[N] := FModel.OutputReturn(FData, I, Y) * 10000;
+    if FModel.Genome.InputMode = imFourierQuality then begin
+      FPrediction.A[N] := 100*QualityScore(P); FPrediction.B[N] := 100*QualityScore(Y);
+    end else begin
+      FPrediction.A[N] := FModel.OutputReturn(FData, I, P) * 10000; FPrediction.B[N] := FModel.TargetReturn(FData, I, Y) * 10000;
+    end;
     Inc(N); Inc(I, Step);
   end;
   FTopology.SetGenome(FModel.Genome, '04  /  TOPOLOGIE ŠAMPIÓNA #' + IntToStr(FModel.Genome.ID));
@@ -687,8 +764,15 @@ begin
   FModelInfo.Lines.Add(InputModeName(FModel.Genome.InputMode));
   FModelInfo.Lines.Add(''); FModelInfo.Lines.Add('Zdroj učení:'); FModelInfo.Lines.Add(FModel.TrainingSource);
   FModel.Sample(FData, High(FData.Bars), X, Y);
+  if FModel.Genome.InputMode = imFourierQuality then begin
+    FModelInfo.Lines.Add(Format('FT historie: %d / harmonických: %d',[FModel.Genome.Fourier.HistoryBars,FModel.Genome.Fourier.Harmonics]));
+    FModelInfo.Lines.Add(Format('NN: kvalita FT %.2f / 100',[100*QualityScore(FModel.Predict(X))]));
+    FModelInfo.Lines.Add(Format('Baseline kvality z tréninku: %.4f',[FModel.QualityBaseline]));
+  end;
   P := FModel.OutputReturn(FData, High(FData.Bars), FModel.Predict(X));
-  FModelInfo.Lines.Add(''); FModelInfo.Lines.Add('Poslední predikce: ' + FormatFloat('0.00', P * 10000) + ' bp');
+  FModelInfo.Lines.Add('');
+  if FModel.Genome.InputMode = imFourierQuality then FModelInfo.Lines.Add('Poslední FT predikce: ' + FormatFloat('0.00',P*10000)+' bp')
+  else FModelInfo.Lines.Add('Poslední predikce: ' + FormatFloat('0.00', P * 10000) + ' bp');
   FModelInfo.Lines.Add('Odhad ceny: ' + FormatFloat('0.00000', FData.Bars[High(FData.Bars)].Close * Exp(Clamp(P, -20, 20))));
   if FModel.FullTrainingPasses > 0 then
     FModelInfo.Lines.Add(Format('Checkpoint: po %d úplných průchodech × %d vzorků',
@@ -705,9 +789,16 @@ begin
   RefreshForecast(True);
 end;
 
+procedure TWorkbench.AdoptFourierModel;
+begin
+  if not Assigned(FModel) or (FModel.Genome.InputMode <> imFourierQuality) then Exit;
+  FFourierConfig := FModel.Genome.Fourier; FInputStyle.ItemIndex := Ord(imFourierQuality);
+  FWindow.Value := FModel.Genome.WindowSize; FHorizon.Value := FModel.Horizon;
+end;
+
 procedure TWorkbench.RefreshForecast(RecalculateHistory: Boolean);
 var D: TMarketData; I, Origin, Last, First: Integer; X: TVector;
-  Y, P: Double; Started, CalculationMS: QWord; SourceText: string;
+  Y, P, Raw: Double; Started, CalculationMS: QWord; SourceText: string;
   Mode: TProjectionMode; Curve: TVector; BaseMA: Double;
 begin
   if not Assigned(FForecast) then Exit;
@@ -716,6 +807,7 @@ begin
   if FLiveEnabled and Assigned(FLiveData) then D := FLiveData;
   FForecast.Market := D; FForecast.HasForecast := False;
   FForecast.FutureCurve := nil; FForecast.Average := nil;
+  FForecast.ContextLength := 0; FFourierQuality := 0;
   if not Assigned(D) or (Length(D.Bars) = 0) then begin PublishDetail(0); Exit; end;
   Last := High(D.Bars);
   if FLiveEnabled and Assigned(FLiveData) and not FCurrentBar.Checked then Last := FClosedCount - 1;
@@ -739,41 +831,58 @@ begin
   if Assigned(FModel) then begin
     FForecast.InputMode := FModel.Genome.InputMode;
     FForecast.WindowLength := FModel.Genome.WindowSize; FForecast.Horizon := FModel.Horizon;
+    if FModel.Genome.InputMode = imFourierQuality then begin
+      FForecast.ContextLength := FModel.Genome.Fourier.HistoryBars;
+      FForecast.DetailText := 'Žlutá: úplná FT křivka OHLC4 / modrá: historické konce FT predikcí / NN hodnotí kvalitu 0–100';
+      if Mode <> pmPrice then FForecast.DetailText := 'Žlutá: '+ProjectionName(Mode,FMAPeriod.Value)+' z FT křivky OHLC4 / NN hodnotí kvalitu původní FT';
+    end;
     if RecalculateHistory then begin
       SetLength(FForecast.Historical, Length(D.Bars));
       if Length(FForecast.Historical) > 0 then FillChar(FForecast.Historical[0], Length(FForecast.Historical) * SizeOf(Double), 0);
-      First := Max(FModel.Genome.WindowSize, Origin - Max(150, FModel.Genome.WindowSize + 8) - FModel.Horizon);
+      First := Max(FModel.RequiredHistory, Origin - Max(150, FModel.Genome.WindowSize + 8) - FModel.Horizon);
       for I := First to Origin - FModel.Horizon do begin
         FModel.Sample(D, I, X, Y);
         P := FModel.OutputReturn(D, I, FModel.Predict(X));
         BaseMA := 0; if I < Length(FForecast.Average) then BaseMA := FForecast.Average[I];
-        Curve := ProjectCurve(D.Bars, I, FModel.Horizon, FMAPeriod.Value, Mode, P, BaseMA);
+        if FModel.Genome.InputMode = imFourierQuality then
+          Curve := ProjectFourier(D,I,FModel.Horizon,FMAPeriod.Value,FModel.Genome.Fourier,Mode,1)
+        else Curve := ProjectCurve(D.Bars, I, FModel.Horizon, FMAPeriod.Value, Mode, P, BaseMA);
         if Length(Curve) > 0 then FForecast.Historical[I + FModel.Horizon] := Curve[High(Curve)];
       end;
     end;
-    if Origin >= FModel.Genome.WindowSize then begin
+    if Origin >= FModel.RequiredHistory then begin
       Started := GetTickCount64;
       FModel.Sample(D, Origin, X, Y);
       FForecast.Inputs := Copy(X, 0, Length(X));
-      P := FModel.OutputReturn(D, Origin, FModel.Predict(X));
+      Raw := FModel.Predict(X); P := FModel.OutputReturn(D, Origin, Raw);
       FForecast.ForecastPrice := D.Bars[Origin].Close * Exp(Clamp(P, -20, 20));
       BaseMA := 0; if Origin < Length(FForecast.Average) then BaseMA := FForecast.Average[Origin];
-      Curve := ProjectCurve(D.Bars, Origin, FModel.Horizon, FMAPeriod.Value, Mode, P, BaseMA);
+      if FModel.Genome.InputMode = imFourierQuality then begin
+        FFourierQuality := QualityScore(Raw);
+        Curve := ProjectFourier(D,Origin,FModel.Horizon,FMAPeriod.Value,FModel.Genome.Fourier,Mode);
+      end else Curve := ProjectCurve(D.Bars, Origin, FModel.Horizon, FMAPeriod.Value, Mode, P, BaseMA);
       FForecast.HasForecast := Length(Curve) > 0;
       if FForecast.HasForecast then begin
-        FForecast.FutureCurve := SmoothCurve(Curve);
+        if FModel.Genome.InputMode = imFourierQuality then FForecast.FutureCurve := Curve
+        else FForecast.FutureCurve := SmoothCurve(Curve);
         FForecast.ForecastPrice := Curve[High(Curve)];
       end;
       CalculationMS := GetTickCount64 - Started;
       FForecastInfo.Caption := ProjectionName(Mode, FMAPeriod.Value) + ' / ' + Format('%s #%d / %s → +%d sv. / hodnota %.5f / NN %.2f bp / %d ms',
         [KindName(FModel.Genome.Kind), FModel.Genome.ID, FormatDateTime('dd.mm.yy hh:nn:ss', D.Bars[Origin].Time),
         FModel.Horizon, FForecast.ForecastPrice, P * 10000, CalculationMS]);
+      if FModel.Genome.InputMode = imFourierQuality then begin
+        FForecastInfo.Caption := Format('FT / %d svíček / +%d / hodnota %.5f / NN kvalita %.1f ze 100 / práh %.1f / %d ms',
+          [FModel.Genome.Fourier.HistoryBars,FModel.Horizon,FForecast.ForecastPrice,100*FFourierQuality,100*FModel.Genome.Fourier.AcceptQuality,CalculationMS]);
+        if FFourierQuality >= FModel.Genome.Fourier.AcceptQuality then FForecastInfo.Caption := FForecastInfo.Caption+' / PŘIJATO'
+        else FForecastInfo.Caption := FForecastInfo.Caption+' / POD PRAHEM';
+      end;
       if not FForecast.HasForecast then FForecastInfo.Caption := 'Pro zvolenou periodu MA není dost historie před kurzorem.';
       if FLiveEnabled and FCurrentBar.Checked and (Origin >= FClosedCount) then
         FForecastInfo.Caption := FForecastInfo.Caption + ' / PRŮBĚŽNÉ';
       if Pos('SYNTHETIC', FModel.TrainingSource) = 1 then
         FForecast.DetailText := FForecast.DetailText + '  MODEL ZE SYNTETICKÝCH DAT.';
-    end;
+    end else FForecastInfo.Caption := Format('Pro tento model je před kurzorem potřeba %d svíček.',[FModel.RequiredHistory]);
   end else begin FForecast.Historical := nil; FForecast.Inputs := nil; end;
   FForecast.Invalidate;
   PublishDetail(CalculationMS);
@@ -824,6 +933,11 @@ begin
       IntToStr(FModel.Genome.Seed) + '/' + IntToStr(FModelRevision) + '/' + FModel.TrainingSource;
     Frame.ModelKey := Frame.ModelKey + '/' + Frame.ProjectionTitle;
     Frame.InputMode := FModel.Genome.InputMode;
+    if Frame.InputMode = imFourierQuality then begin
+      Frame.Quality := FFourierQuality; Frame.QualityThreshold := FModel.Genome.Fourier.AcceptQuality;
+      Frame.FourierHistory := FModel.Genome.Fourier.HistoryBars;
+      Frame.ProjectionTitle := 'FT / '+Frame.ProjectionTitle;
+    end;
     Frame.WindowSize := FModel.Genome.WindowSize; Frame.Horizon := FModel.Horizon;
     Frame.Synthetic := Pos('SYNTHETIC', FModel.TrainingSource) = 1;
   end;
@@ -831,7 +945,7 @@ begin
   if Frame.HasForecast then begin
     Frame.Inputs := Copy(FForecast.Inputs, 0, Length(FForecast.Inputs));
     Frame.Forecast := FForecast.ForecastPrice;
-    Frame.ReturnBP := Ln(Frame.Forecast / Frame.Price) * 10000;
+    Frame.ReturnBP := Ln(Max(1e-12,Frame.Forecast) / Frame.Price) * 10000;
     if (Length(Frame.Average) > 0) and (Length(Frame.FutureCurve) > 0) then
       Frame.ReturnBP := Ln(Frame.Forecast / Frame.FutureCurve[0]) * 10000;
   end;
@@ -944,7 +1058,12 @@ begin
     FSmokeStarted := True; FPopulation.Value := 4; FWorkers.Value := 2;
     FGenerations.Value := 2; FEpochs.Value := 2; FSamples.Value := 32;
     FTopologyEditor.ConfigureSmoke(FindCmdLineSwitch('gpu-topology') or FindCmdLineSwitch('-gpu-topology'));
-    FWindow.Value := 8; FHidden.Value := 4; FChampionPasses.Value := 1; StartRun(nil);
+    FWindow.Value := 8; FHidden.Value := 4; FChampionPasses.Value := 1;
+    if FindCmdLineSwitch('fourier-smoke') or FindCmdLineSwitch('-fourier-smoke') then begin
+      FInputStyle.ItemIndex := Ord(imFourierQuality); FFourierConfig.HistoryBars := 128;
+      FFourierConfig.Harmonics := 4; FHorizon.Value := 10;
+    end;
+    StartRun(nil);
   end;
   FStartButton.Enabled := not Busy; FPauseButton.Enabled := Busy; FStopButton.Enabled := Busy;
   FFamily.Parent.Enabled := not Busy;
@@ -972,6 +1091,11 @@ begin
       [FSnapshot.RefinePass, FSnapshot.RefinePasses, FSnapshot.RefineSamples, FSnapshot.RefineTotal, FSnapshot.ChampionMetrics.Count]);
   end;
   if Length(FSnapshot.LossHistory) <> FLastHistory then begin
+    FLoss.LegendA := 'Trénink: ½ MSE ve výstupní škále sítě';
+    FLoss.LegendB := 'Validace: MSE log-výnosu / σ²';
+    if FSnapshot.Champion.InputMode = imFourierQuality then begin
+      FLoss.LegendA := 'Trénink: ½ MSE logitu kvality FT'; FLoss.LegendB := 'Validace: MSE kvality FT [0–1]';
+    end;
     FLastHistory := Length(FSnapshot.LossHistory);
     FLoss.A := FSnapshot.LossHistory; FLoss.B := FSnapshot.ValidationHistory; FLoss.Invalidate;
     M := FRun.ChampionCopy;
@@ -1041,7 +1165,7 @@ begin
     Dlg.Filter := 'Remind neural network (*.rnn)|*.rnn';
     if Dlg.Execute then try
       M := TNeuralNet.Load(Dlg.FileName); FreeAndNil(FRun); FreeAndNil(FModel); FModel := M;
-      FRows.Clear; RefreshPreview; Log('Načten model: ' + Dlg.FileName);
+      FRows.Clear; AdoptFourierModel; RefreshPreview; Log('Načten model: ' + Dlg.FileName);
     except on E: Exception do ErrorBox(E); end;
   finally Dlg.Free; end;
 end;
@@ -1097,6 +1221,13 @@ begin
     FTestInfo.Lines.Add(''); FTestInfo.Lines.Add('Bez páky. Vstup na dalším open.');
     FTestInfo.Lines.Add('Pozice se nepřekrývají.');
     FTestInfo.Lines.Add('Baseline: nulový výnos / poslední cena.');
+    if FModel.Genome.InputMode = imFourierQuality then begin
+      FTestInfo.Text := StringReplace(FTestInfo.Text,'Přesnost směru:','Klasifikace FT:',[rfReplaceAll]);
+      FTestInfo.Text := StringReplace(FTestInfo.Text,'Baseline: nulový výnos / poslední cena.',
+        'Baseline: průměr kvality FT z TRÉNINKU. MSE a skill hodnotí kvalitu 0–1.',[rfReplaceAll]);
+      FTestInfo.Lines.Add(Format('Obchody: směr FT, jen NN kvalita >= %.1f / 100.',[100*FModel.Genome.Fourier.AcceptQuality]));
+      FTestPlot.Subtitle := 'FT / skutečná změna OHLC4 [bp]; NN samostatně hodnotí kvalitu celé křivky';
+    end;
     FTestInfo.Lines.Add(''); FTestInfo.Lines.Add('Zdroj dat: ' + FData.Name);
     if Pos('SYNTHETIC', FData.Name) = 1 then FTestInfo.Lines.Add('SYNTETICKÁ DEMONSTRACE.');
     if FModel.TrainingSource <> FData.Fingerprint then FTestInfo.Lines.Add('Jiný soubor než při učení; oddíly nejsou důkazem nezávislosti vůči původní historii.');

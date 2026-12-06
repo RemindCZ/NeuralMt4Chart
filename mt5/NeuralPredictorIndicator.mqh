@@ -1,9 +1,11 @@
 #property strict
 #property indicator_chart_window
-#property indicator_buffers 2
-#property indicator_plots 2
+#property indicator_buffers 3
+#property indicator_plots 3
 #property indicator_type1 DRAW_LINE
 #property indicator_type2 DRAW_LINE
+#property indicator_type3 DRAW_NONE
+#property indicator_label3 "NN / FT quality 0-100"
 #property indicator_color1 clrSteelBlue
 #property indicator_color2 clrDarkSeaGreen
 #property indicator_label1 "Model / historical recalculation"
@@ -21,7 +23,7 @@ input string Instance="main";
 input string TrainedSymbol=NNExpectedSymbol;
 input ENUM_TIMEFRAMES TrainedPeriod=NNExpectedPeriod;
 input bool AllowDifferentMarket=false;
-double ModelBuffer[],MABuffer[];
+double ModelBuffer[],MABuffer[],QualityBuffer[];
 double NNVolumes[],NNMinutes[],NNDays[];
 string prefix;
 datetime lastOrigin=0;
@@ -34,6 +36,8 @@ int OnInit() {
       return INIT_PARAMETERS_INCORRECT;
    }
    SetIndexBuffer(0,ModelBuffer,INDICATOR_DATA); SetIndexBuffer(1,MABuffer,INDICATOR_DATA);
+   SetIndexBuffer(2,QualityBuffer,INDICATOR_DATA); ArraySetAsSeries(QualityBuffer,false);
+   PlotIndexSetDouble(2,PLOT_EMPTY_VALUE,EMPTY_VALUE);
    ArraySetAsSeries(ModelBuffer,false); ArraySetAsSeries(MABuffer,false);
    PlotIndexSetDouble(0,PLOT_EMPTY_VALUE,EMPTY_VALUE); PlotIndexSetDouble(1,PLOT_EMPTY_VALUE,EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME,"NeuralMt4Chart - remind.cz / #"+IntegerToString(NNChampion));
@@ -66,16 +70,17 @@ void NNSegment(int id,datetime t0,double y0,datetime t1,double y1) {
    ObjectSetInteger(0,name,OBJPROP_RAY_RIGHT,false); ObjectSetInteger(0,name,OBJPROP_RAY_LEFT,false);
    ObjectSetInteger(0,name,OBJPROP_COLOR,clrGold); ObjectSetInteger(0,name,OBJPROP_WIDTH,2);
    ObjectSetInteger(0,name,OBJPROP_SELECTABLE,false); ObjectSetInteger(0,name,OBJPROP_HIDDEN,true);
-   ObjectSetString(0,name,OBJPROP_TOOLTIP,"MA / price projection from the current model horizon target");
+   ObjectSetString(0,name,OBJPROP_TOOLTIP,(NNInputMode==2?"Fourier curve / NN quality does not alter its shape":"MA / price projection from the current model horizon target"));
 }
 int OnCalculate(const int total,const int prev,const datetime &time[],const double &open[],const double &high[],const double &low[],const double &close[],const long &tickvol[],const long &volume[],const int &spread[]) {
    ArraySetAsSeries(time,false); ArraySetAsSeries(open,false); ArraySetAsSeries(high,false);
    ArraySetAsSeries(low,false); ArraySetAsSeries(close,false); ArraySetAsSeries(tickvol,false); ArraySetAsSeries(volume,false);
    int origin=total-1-(IncludeCurrentBar?0:1),first=NNWindow;
+   if(NNInputMode==2) first=(int)MathMax(first,NNFTHistory-1);
    if(Display!=PriceTarget) first=(int)MathMax(first,MAPeriod-1);
    if(origin<first) { ObjectsDeleteAll(0,prefix); return 0; }
-   if(prev==0) { ArrayInitialize(ModelBuffer,EMPTY_VALUE); ArrayInitialize(MABuffer,EMPTY_VALUE); lastOrigin=0; }
-   if(total>prev) for(int i=(int)MathMax(0,prev);i<total;i++) { ModelBuffer[i]=EMPTY_VALUE; MABuffer[i]=EMPTY_VALUE; }
+   if(prev==0) { ArrayInitialize(ModelBuffer,EMPTY_VALUE); ArrayInitialize(MABuffer,EMPTY_VALUE); ArrayInitialize(QualityBuffer,EMPTY_VALUE); lastOrigin=0; }
+   if(total>prev) for(int i=(int)MathMax(0,prev);i<total;i++) { ModelBuffer[i]=EMPTY_VALUE; MABuffer[i]=EMPTY_VALUE; QualityBuffer[i]=EMPTY_VALUE; }
    ArrayResize(NNVolumes,total); ArrayResize(NNMinutes,total); ArrayResize(NNDays,total);
    for(int i=(prev==0?0:(int)MathMax(0,prev-1));i<total;i++) {
       MqlDateTime stamp; TimeToStruct(time[i],stamp);
@@ -97,7 +102,8 @@ int OnCalculate(const int total,const int prev,const datetime &time[],const doub
    int start=(prev==0?(int)MathMax(first,origin-NNHorizon-HistoryBars+1):(int)MathMax(first,prev-1-NNHorizon));
    if(HistoryBars>0 && (prev==0 || total>prev)) for(int i=start;i<=origin-NNHorizon;i++) {
       NNBuildFeatures(i,open,high,low,close,NNVolumes,NNMinutes,NNDays,x);
-      double r=NNOutputReturn(i,high,low,close,NNPredict(x));
+      double raw=NNPredict(x),r=NNOutputReturn(i,high,low,close,raw);
+      if(NNInputMode==2) QualityBuffer[i]=100*NNSigmoid(raw);
       if(!MathIsValidNumber(r)) return 0;
       NNProject(close,i,NNHorizon,MAPeriod,(int)Display,r,curve,(Display==PriceTarget?0.0:MABuffer[i]));
       ModelBuffer[i+NNHorizon]=curve[NNHorizon];
@@ -105,21 +111,25 @@ int OnCalculate(const int total,const int prev,const datetime &time[],const doub
    // Closed-bar mode stays fixed intrabar; current-bar mode deliberately updates every tick.
    if(IncludeCurrentBar || time[origin]!=lastOrigin || close[origin]!=lastPrice || prev==0) {
       NNBuildFeatures(origin,open,high,low,close,NNVolumes,NNMinutes,NNDays,x);
-      double r=NNOutputReturn(origin,high,low,close,NNPredict(x));
+      double raw=NNPredict(x),r=NNOutputReturn(origin,high,low,close,raw);
+      if(NNInputMode==2) QualityBuffer[origin]=100*NNSigmoid(raw);
       if(!MathIsValidNumber(r)) return 0;
       NNProject(close,origin,NNHorizon,MAPeriod,(int)Display,r,curve,(Display==PriceTarget?0.0:MABuffer[origin]));
       NNWindowMark(origin,time,high,low,close,curve[NNHorizon]);
       int seconds=PeriodSeconds(_Period),segments=NNHorizon*8;
       for(int s=0;s<segments;s++) {
          int i=s/8; double t=(s%8)/8.0;
-         NNSegment(s,time[origin]+(datetime)((double)s*seconds/8),NNCurveValue(curve,i,t),
-            time[origin]+(datetime)((double)(s+1)*seconds/8),NNCurveValue(curve,i,t+0.125));
+         NNSegment(s,time[origin]+(datetime)((double)s*seconds/8),NNProjectedValue(curve,(int)Display,i,t),
+            time[origin]+(datetime)((double)(s+1)*seconds/8),NNProjectedValue(curve,(int)Display,i,t+0.125));
       }
       string label=prefix+"label";
       if(ObjectFind(0,label)<0) ObjectCreate(0,label,OBJ_LABEL,0,0,0);
       ObjectSetInteger(0,label,OBJPROP_XDISTANCE,12); ObjectSetInteger(0,label,OBJPROP_YDISTANCE,28);
       ObjectSetInteger(0,label,OBJPROP_COLOR,clrGold); ObjectSetInteger(0,label,OBJPROP_FONTSIZE,9);
-      ObjectSetString(0,label,OBJPROP_TEXT,"NeuralMt4Chart - remind.cz | "+EnumToString(Display)+" +"+IntegerToString(NNHorizon)+
+      string quality="";
+      if(NNInputMode==2) quality=" | FT "+IntegerToString(NNFTHistory)+" bars | NN quality "+DoubleToString(QualityBuffer[origin],1)+
+         "/100 | "+(NNSigmoid(raw)>=NNFTThreshold?"ACCEPTED":"BELOW THRESHOLD");
+      ObjectSetString(0,label,OBJPROP_TEXT,"NeuralMt4Chart - remind.cz | "+EnumToString(Display)+" +"+IntegerToString(NNHorizon)+quality+
          " | "+(IncludeCurrentBar?"forming bar":"closed bar")+" | trained: "+NNSource);
       lastOrigin=time[origin]; lastPrice=close[origin]; ChartRedraw();
    }

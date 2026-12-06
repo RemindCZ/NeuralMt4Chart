@@ -4,7 +4,7 @@ unit rf_data;
 
 interface
 
-uses Classes, SysUtils, Math, DateUtils, rf_types, rf_io;
+uses Classes, SysUtils, Math, DateUtils, SyncObjs, rf_types, rf_io, rf_fourier;
 
 type
   TBar = record
@@ -18,7 +18,17 @@ type
   end;
   TMarketData = class
   private
+    FFourierLock: TCriticalSection;
+    FFourierKey: string;
+    FFourierCache: array of TFourierFit;
     procedure CheckAndPrepare;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure InvalidateFourier;
+    function FourierAt(Index, Horizon: Integer; const Config: TFourierConfig): TFourierFit;
+    function FourierQuality(Index, Horizon: Integer; const Fit: TFourierFit; ToleranceATR: Double): Double;
+    procedure SampleFourier(Index, WindowSize, Horizon: Integer; const Config: TFourierConfig; out X: TVector; out Y: Double);
   public
     Bars: TBars;
     Name, Source: string;
@@ -28,6 +38,8 @@ type
     procedure LoadHST(const FileName: string);
     procedure MakeDemo(Count: Integer; Seed: LongWord);
     procedure Bounds(Split: TDataSplit; WindowSize, Horizon: Integer;
+      out FirstIndex, LastIndex: Integer);
+    procedure ForecastBounds(Split: TDataSplit; WindowSize, Horizon, ContextSize: Integer;
       out FirstIndex, LastIndex: Integer);
     procedure Sample(Index, WindowSize, Horizon: Integer; PScale, VScale: Double;
       out X: TVector; out Y: Double);
@@ -41,6 +53,83 @@ type
 function ParseStamp(const S: string): TDateTime;
 
 implementation
+
+constructor TMarketData.Create;
+begin inherited Create; FFourierLock := TCriticalSection.Create; end;
+
+destructor TMarketData.Destroy;
+begin FFourierCache := nil; FFourierLock.Free; inherited Destroy; end;
+
+procedure TMarketData.InvalidateFourier;
+begin
+  FFourierLock.Acquire;
+  try FFourierCache := nil; FFourierKey := ''; finally FFourierLock.Release; end;
+end;
+
+function TMarketData.FourierAt(Index, Horizon: Integer; const Config: TFourierConfig): TFourierFit;
+var Key: string; Values: TVector; I, J: Integer; ATR, Prev, TR: Double;
+begin
+  ValidateFourier(Config);
+  if (Index < Config.HistoryBars-1) or (Index > High(Bars)) then
+    raise Exception.CreateFmt('FT potřebuje %d známých svíček; k dispozici %d', [Config.HistoryBars,Index+1]);
+  Key := FourierKey(Config,Horizon);
+  FFourierLock.Acquire;
+  try
+    if Key <> FFourierKey then begin FFourierCache := nil; FFourierKey := Key; end;
+    if Length(FFourierCache) <> Length(Bars) then SetLength(FFourierCache,Length(Bars));
+    { Posledni svicka se muze menit s kazdym tickem. Ta do trvale cache nepatri. }
+    if not FFourierCache[Index].Ready or (Index = High(Bars)) then begin
+      SetLength(Values,Config.HistoryBars); ATR := 0;
+      for I := 0 to Config.HistoryBars-1 do begin
+        J := Index-I; Values[I] := (Bars[J].Open+Bars[J].High+Bars[J].Low+Bars[J].Close)/4;
+        if I < Min(14,Config.HistoryBars-1) then begin
+          Prev := Bars[Max(0,J-1)].Close;
+          TR := Max(Bars[J].High-Bars[J].Low,Max(Abs(Bars[J].High-Prev),Abs(Bars[J].Low-Prev)));
+          ATR := ATR+TR/Min(14,Config.HistoryBars-1);
+        end;
+      end;
+      ATR := Max(ATR,Max(1e-12,Abs(Values[0])*1e-8));
+      FFourierCache[Index] := FitFourier(Values,ATR,Horizon,Config);
+    end;
+    Result := FFourierCache[Index];
+  finally FFourierLock.Release; end;
+end;
+
+function TMarketData.FourierQuality(Index, Horizon: Integer; const Fit: TFourierFit; ToleranceATR: Double): Double;
+var J: Integer; Actual, Error: Double;
+begin
+  if (Index+Horizon > High(Bars)) or (Horizon < 1) or (Length(Fit.Future) <> Horizon+1) then
+    raise Exception.Create('Skutečná kvalita FT zatím není známá');
+  Error := 0;
+  for J := 1 to Horizon do begin
+    Actual := (Bars[Index+J].Open+Bars[Index+J].High+Bars[Index+J].Low+Bars[Index+J].Close)/4;
+    Error := Error+Sqr((Fit.Future[J]-Actual)/(Fit.Scale*ToleranceATR))/Horizon;
+  end;
+  Result := 1/(1+Error);
+end;
+
+procedure TMarketData.SampleFourier(Index, WindowSize, Horizon: Integer; const Config: TFourierConfig; out X: TVector; out Y: Double);
+var Fit: TFourierFit; Old, Past: TVector; Scale: TWindowScale; K, J, B, At, Next: Integer; P, Fraction, Actual: Double;
+begin
+  Fit := FourierAt(Index,Horizon,Config); SampleWindow(Index,WindowSize,Horizon,Old,Y);
+  Scale := WindowScale(Index,WindowSize); Past := FourierSegment(Fit,WindowSize-1,-1,WindowSize);
+  SetLength(X,WindowSize*FourierFeatureCount);
+  for K := 0 to WindowSize-1 do begin
+    B := K*FourierFeatureCount;
+    for J := 0 to WindowFeatureCount-1 do X[B+J] := Old[K*WindowFeatureCount+J];
+    J := Index-WindowSize+1+K;
+    Actual := (Bars[J].Open+Bars[J].High+Bars[J].Low+Bars[J].Close)/4;
+    X[B+9] := Clamp((Past[K]-Scale.Low)/Scale.Span,-8,8);
+    X[B+10] := Clamp((Actual-Past[K])/Fit.Scale,-8,8);
+    P := K*Horizon/(WindowSize-1); At := Floor(P); Next := Min(Horizon,At+1); Fraction := P-At;
+    X[B+11] := Clamp((Fit.Future[At]*(1-Fraction)+Fit.Future[Next]*Fraction-Fit.Anchor)/Fit.Scale,-8,8);
+    X[B+12] := Clamp((Fit.Future[Next]-Fit.Future[Max(0,Next-1)])/Fit.Scale,-8,8);
+    X[B+13] := Clamp(Fit.FitRMSE,0,8);
+    X[B+14] := Length(Fit.Frequency)/Config.Harmonics; X[B+15] := Fit.DominantFrequency/Pi;
+  end;
+  Y := 0;
+  if Index+Horizon <= High(Bars) then Y := QualityLogit(FourierQuality(Index,Horizon,Fit,Config.ToleranceATR));
+end;
 
 function ParseStamp(const S: string): TDateTime;
 var V: string; P, Y, M, D, HH, NN, SS, MS, N, TZH, TZM, Sign: Integer; Sep: Char;
@@ -94,6 +183,7 @@ end;
 procedure TMarketData.CheckAndPrepare;
 var I: Integer; B: TBar; S1, S2, V1, V2, R, V: Double;
 begin
+  InvalidateFourier;
   if Length(Bars) < 400 then
     raise Exception.Create('At least 400 bars are required for train / validation / test.');
   S1 := 0; S2 := 0; V1 := 0; V2 := 0;
@@ -119,6 +209,15 @@ begin
   { Budoucnost zustane v testu. Marketing to bude muset rozdychat. }
   PriceScale := Max(0.000001, Sqrt(Max(0, S2 / TrainEnd - Sqr(S1 / TrainEnd))));
   VolumeScale := Max(0.01, Sqrt(Max(0, V2 / TrainEnd - Sqr(V1 / TrainEnd))));
+end;
+
+procedure TMarketData.ForecastBounds(Split: TDataSplit; WindowSize, Horizon, ContextSize: Integer;
+  out FirstIndex, LastIndex: Integer);
+begin
+  Bounds(Split,WindowSize,Horizon,FirstIndex,LastIndex);
+  { Delsi FT kontext smi sahat do predchoziho oddilu. Zadny cil pres hranici nesmi. }
+  FirstIndex := Max(FirstIndex,ContextSize-1);
+  if FirstIndex > LastIndex then raise Exception.CreateFmt('Nedostatek dat pro FT historii %d svíček v oddílu %d', [ContextSize,Ord(Split)+1]);
 end;
 
 procedure TMarketData.LoadCSV(const FileName: string);
