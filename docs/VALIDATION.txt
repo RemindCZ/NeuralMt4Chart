@@ -190,3 +190,29 @@ Obě finální EXE navíc dokončila --smoke --prediction-window nad stejným
 CSV s EMA(20): kalibrace jen na validaci, holdout, F8, uložení modelu
 a vykreslení přesné topologie. Graf i síť mají 163 parametrů; běhy skončily
 bez výjimky a bez obchodních příkazů. Zdrojová data zůstala beze změny.
+
+OVĚŘENÍ ÚPRAV 0.9.4
+Win64 FPC 3.2.2 i Win32 Lazarus 1.6.2 / FPC 3.0.0: 297 kontrol.
+Win64 RTX 3060 / CUDA DLL 20300 s binární ABI: 380 kontrol.
+Regresní případ připraví model s přesnou predikcí ploché validační ceny,
+zatímco trénink má jiný průběh. Oba úplné průchody validaci zhorší.
+Verze 0.9.3 přepsala původní MSE 0 horším výsledkem: 5.64686097e-5
+u výnosového režimu a 6.94411301e-11 u cenového režimu (kontrolní fixture).
+Oprava zachová MSE 0, byte-identické váhy a původní označení zdroje učení.
+Oba průchody se přesto dokončí a vyhodnotí. Vybraný průchod je 0.
+
+Kontrolují se počty skutečně naučených oken v evoluci i dotrénování,
+počty oken dokončených validací, zprávy všech generací a průchodů,
+nezávislost snapshotu zpráv a neměnná délka dokončeného běhu.
+Pauza/zastavení nadále fungují. Přerušení před dokončením výchozí validace
+se v deníku rozlišuje od platného výsledku MSE 0. Checkpointy mají nadále
+stejný formát; údaj o vybraném modelu neoznačuje počet všech pokusů.
+
+Grafický --smoke --prediction-window nad ADAUSD H1 (16 797 svíček):
+Win64 CUDA: úplný průchod zhoršil MSE 5.95892230 na 5.96253907;
+program ponechal původní MSE 5.95892230 a vybraný průchod 0.
+Win32 CPU: průchod zlepšil MSE 6.20204218 na 6.15663274 a byl vybrán.
+Oba běhy zaznamenaly 10 569 učebních oken a 59 940 oken v dokončených
+validacích; vznikl model, holdout a vykreslení F8 i přesné topologie.
+Jde o krátké integrační běhy s odlišnými CPU/GPU rovnicemi, nikoli
+o porovnání predikční výkonnosti nebo doporučené nastavení trhu.

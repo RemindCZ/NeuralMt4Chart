@@ -1,4 +1,4 @@
-NN-REMIND 0.9.3 / NEURAL MARKET LABORATORY
+NN-REMIND 0.9.4 / NEURAL MARKET LABORATORY
 Tomáš Bělák / remind.cz
 =====================================
 
@@ -38,18 +38,27 @@ učí na VŠECH použitelných oknech tréninkového oddílu. Cenový režim pos
 chronologicky po jedné svíčce, původní výnosový režim pořadí promíchá.
 Každý průchod je bez opakování a bez vynechání vzorků. Rychlost učení se
 sníží na desetinu rychlosti vítěze. Validační hodnocení používá všechny
-přípustné počátky, nikoli řídký výběr. Z dokončených plných průchodů se
-ponechá nejlepší validační checkpoint. Může být horší než model před
-dotrénováním; další trénink není zárukou lepší generalizace.
+přípustné počátky, nikoli řídký výběr. Původní šampión se nejprve vyhodnotí
+na stejných validačních oknech jako nové průchody. Nahradí jej pouze model
+s přísně nižší MSE. Horší ani shodný výsledek původní checkpoint nepřepíše.
 Experiment → Dotrénovat aktuálního šampióna použije načtenou síť bez nové
 populace, její topologii, horizont a uložené normalizační konstanty.
 Zachovej odpovídající trh/periodu. K učení slouží pouze prvních 60 % dat.
 Testovací oddíl se při výběru ani tréninku nepoužívá. GPU vyhodnocení běží
 v paměťově omezených dávkách. Historie samotná zůstává v RAM.
 Stavový řádek ukazuje průchod a počty vzorků; funguje Pauza i Stop.
-Stop uprostřed průchodu ponechá poslední dokončený checkpoint; pokud není
-žádný dokončený, původního šampióna. .rnn ukládá počet úplných průchodů
+Stop uprostřed průchodu ponechá nejlepší dosud vyhodnocený checkpoint,
+včetně původního šampióna. .rnn ukládá počet úplných průchodů
 vybraného checkpointu a počet vzorků v jednom průchodu.
+
+Deník zachycuje každou generaci, MSE před dotrénováním, výsledky jednotlivých
+průchodů a konečné MSE. Skill má čtyři desetinná místa, MSE osm a vedle ní
+je cenová baseline. Údaj vybraný průchod 0 znamená původního šampióna.
+Počet provedených průchodů je samostatný; např. dokončeno 5/5, vybrán 1.
+Uložený model s údajem po 1 úplném průchodu tedy neznamená, že zbývající
+čtyři průchody nebyly provedeny. Délka běhu zahrnuje i čekání na pauze.
+Souhrn počítá skutečně učená okna a okna dokončených validací. Přerušená
+validace se do součtu nezapočítá. Zprávy se neztrácejí mezi obnovami GUI.
 
 POSUVNÉ CENOVÉ OKNO
 -------------------

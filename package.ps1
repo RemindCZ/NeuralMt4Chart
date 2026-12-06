@@ -1,6 +1,10 @@
-param([string]$Destination = 'dist\NN-Remind')
+param([string]$Destination = 'dist\NN-Remind', [string]$BinaryFolder = 'bin')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
+$binaryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $BinaryFolder))
+if (-not $binaryRoot.StartsWith(([IO.Path]::GetFullPath($PSScriptRoot) + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Binary folder must be inside the project.'
+}
 $stage = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $Destination))
 if (-not $stage.StartsWith(([IO.Path]::GetFullPath($PSScriptRoot) + '\'), [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Package destination must be inside the project.'
@@ -17,9 +21,9 @@ foreach ($file in @('NeuralMT4chart.lpr','NeuralMT4chart.lpi','NeuralMT4chart.ic
 }
 New-Item -ItemType Directory -Path (Join-Path $stage 'bin\win32-cpu'),(Join-Path $stage 'external\MQL5GPULibrary_LSTM') -Force | Out-Null
 foreach ($file in @('NeuralMT4chart.exe','MQL5GPULibrary_LSTM.dll','core_tests.exe','live_probe.exe')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('bin\' + $file)) -Destination (Join-Path $stage 'bin')
+    Copy-Item -LiteralPath (Join-Path $binaryRoot $file) -Destination (Join-Path $stage 'bin')
 }
-Copy-Item -LiteralPath 'bin\win32-cpu\NeuralMT4chart.exe' -Destination (Join-Path $stage 'bin\win32-cpu')
+Copy-Item -LiteralPath (Join-Path $binaryRoot 'win32-cpu\NeuralMT4chart.exe') -Destination (Join-Path $stage 'bin\win32-cpu')
 # Export only versioned upstream sources. Test-terminal files and account stores stay out.
 $vendor = Join-Path $stage 'external\MQL5GPULibrary_LSTM'
 $vendorRoot = Join-Path $PSScriptRoot 'external\MQL5GPULibrary_LSTM'

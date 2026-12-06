@@ -31,7 +31,8 @@ begin
     Run.WaitFor; if S.ErrorText<>'' then raise Exception.Create(S.ErrorText);
     Net:=Run.ChampionCopy; if not Assigned(Net) then raise Exception.Create('Missing champion');
     Data.Bounds(dsTrain,Net.Genome.WindowSize,Net.Horizon,A,B);
-    if (Net.FullTrainingSamples<>B-A+1) or (Net.FullTrainingPasses<1) then raise Exception.Create('Incomplete champion training');
+    if (S.RefineTotal<>B-A+1) or (S.RefineCompleted<>C.ChampionPasses) or
+      (S.ChampionMetrics.MSE>S.RefineBaselineMSE) then raise Exception.Create('Incomplete or regressed champion refinement');
     M:=Evaluate(Net,Data,dsValidation,0);
     if (M.Count<>S.ChampionMetrics.Count) or (Abs(M.MSE-S.ChampionMetrics.MSE)>1e-10) then
       raise Exception.Create('Selection/full validation mismatch');
@@ -50,7 +51,9 @@ begin
     Report:=TMemIniFile.Create(Folder+'summary.ini');
     Report.WriteString('Data','Source',Data.Fingerprint); Report.WriteInteger('Data','Bars',Length(Data.Bars));
     Report.WriteString('Run','Seconds',RealText((GetTickCount64-Started)/1000));
-    Report.WriteInteger('Run','FullPassesExecuted',S.RefinePass);
+    Report.WriteInteger('Run','FullPassesExecuted',S.RefineCompleted);
+    Report.WriteInteger('Run','SelectedPass',S.RefineSelectedPass);
+    Report.WriteString('Run','ValidationBefore',RealText(S.RefineBaselineMSE));
     Report.WriteInteger('Champion','BestCompletePass',Net.FullTrainingPasses);
     Report.WriteInteger('Champion','TrainingSamplesPerPass',Net.FullTrainingSamples);
     Report.WriteString('Champion','Topology',TopologyText(Net.Genome));

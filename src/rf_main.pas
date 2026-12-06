@@ -37,6 +37,7 @@ type
     FTrainingChart: TForecastChart;
     FFollowTraining: TCheckBox;
     FLastWindowOrigin, FLastWindowID: Integer;
+    FLastRunMessage: Integer;
     FProjectionMode: TComboBox;
     FChampionPasses, FMAPeriod: TSpinEdit;
     FPopulation, FWorkers, FGenerations, FEpochs, FSamples, FWindow, FHidden,
@@ -447,7 +448,7 @@ begin
   end;
   try
     Config := ReadConfig; Config.WindowSize := FModel.Genome.WindowSize; Config.Horizon := FModel.Horizon;
-    FreeAndNil(FRun); FLastHistory := -1; FDoneLogged := False;
+    FreeAndNil(FRun); FLastHistory := -1; FDoneLogged := False; FLastRunMessage := 0;
     FRun := TPopulation.Create(FData, Config, FModel); FRun.Start;
     Log(Format('Úplné dotrénování šampióna #%d: %d průchodů tréninkovou částí. Výběr na celé validaci.',
       [FModel.Genome.ID, Config.ChampionPasses]));
@@ -601,10 +602,13 @@ begin
     FRun := TPopulation.Create(FData, Config);
     FreeAndNil(FModel); FRows.Clear; FLastHistory := -1; FDoneLogged := False;
     FTopology.Clear; FTopologyEditor.ClearChampion;
-    FLastWindowOrigin := -1; FRun.Start;
+    FLastWindowOrigin := -1; FLastRunMessage := 0; FRun.Start;
     RefreshForecast(True);
     Log(Format('START seed=%d / populace=%d / workers=%d / generace=%d / η=%s',
       [Config.Seed, Config.Population, Config.Workers, Config.Generations, RealText(Config.Rate)]));
+    Log(Format('Vstup: %s / okno %d / horizont %d / epoch na generaci %d / oken na epochu %d / plných průchodů %d',
+      [InputModeName(Config.InputMode), Config.WindowSize, Config.Horizon,
+       Config.EpochsPerGeneration, Config.SamplesPerEpoch, Config.ChampionPasses]));
     FPages.ActivePage := FWindowTab;
   except on E: Exception do ErrorBox(E); end;
 end;
@@ -684,7 +688,7 @@ begin
   P := FModel.OutputReturn(FData, High(FData.Bars), FModel.Predict(X));
   FModelInfo.Lines.Add(''); FModelInfo.Lines.Add('Poslední predikce: ' + FormatFloat('0.00', P * 10000) + ' bp');
   FModelInfo.Lines.Add('Odhad ceny: ' + FormatFloat('0.00000', FData.Bars[High(FData.Bars)].Close * Exp(Clamp(P, -20, 20))));
-  FModelInfo.Lines.Add(Format('Úplný trénink: %d průchodů × %d vzorků',
+  FModelInfo.Lines.Add(Format('Uložený checkpoint: po %d úplných průchodech × %d vzorků',
     [FModel.FullTrainingPasses, FModel.FullTrainingSamples]));
   FPrediction.Invalidate; FTopology.Invalidate; FWeights.Invalidate;
   RefreshForecast(True);
@@ -944,9 +948,12 @@ begin
     Exit;
   end;
   FSnapshot := FRun.Snapshot; RefreshScores; RefreshTrainingWindow;
+  while FLastRunMessage < Length(FSnapshot.Messages) do begin
+    FLog.Lines.Add(FSnapshot.Messages[FLastRunMessage]); Inc(FLastRunMessage);
+  end;
   if FSnapshot.Paused then FPauseButton.Caption := '► Pokračovat' else FPauseButton.Caption := 'Ⅱ Pauza';
   FProgress.Max := Max(1, FSnapshot.TotalJobs); FProgress.Position := FSnapshot.CompletedJobs;
-  FStatus.SimpleText := Format('%s  |  generace %d  |  epochy %d/%d  |  validační skill %.1f %%',
+  FStatus.SimpleText := Format('%s  |  generace %d  |  epochy %d/%d  |  validační skill %.4f %%',
     [FSnapshot.MessageText, FSnapshot.Generation, FSnapshot.CompletedJobs, FSnapshot.TotalJobs, FSnapshot.ChampionMetrics.Skill * 100]);
   if FSnapshot.Refining then begin
     FProgress.Max := Max(1, FSnapshot.RefineTotal); FProgress.Position := FSnapshot.RefineSamples;
@@ -962,8 +969,20 @@ begin
   if FSnapshot.Finished and not FDoneLogged then begin
     FDoneLogged := True; Log(FSnapshot.MessageText);
     if FSnapshot.ErrorText <> '' then Log('CHYBA: ' + FSnapshot.ErrorText);
-    if Assigned(FModel) then Log(Format('Šampion #%d %s / validace MSE %.6f / skill %.1f %%',
-      [FModel.Genome.ID, KindName(FModel.Genome.Kind), FSnapshot.ChampionMetrics.MSE, FSnapshot.ChampionMetrics.Skill * 100]));
+    if Assigned(FModel) and (FSnapshot.ChampionMetrics.Count > 0) then
+      Log(Format('Šampion #%d %s / validace MSE %.8f / baseline %.8f / skill %.4f %% / %d oken',
+        [FModel.Genome.ID, KindName(FModel.Genome.Kind), FSnapshot.ChampionMetrics.MSE,
+         FSnapshot.ChampionMetrics.BaselineMSE, FSnapshot.ChampionMetrics.Skill * 100, FSnapshot.ChampionMetrics.Count]));
+    Log(Format('Souhrn: %d min %d s / učebních oken %d / oken v dokončených validacích %d',
+      [Int64(FSnapshot.ElapsedMS div 60000), Int64(FSnapshot.ElapsedMS div 1000 mod 60),
+       Int64(FSnapshot.TrainingWindows), Int64(FSnapshot.ValidationWindows)]));
+    if FSnapshot.RefinePasses > 0 then begin
+      if FSnapshot.RefineBaselineReady then
+        Log(Format('Úplné dotrénování: dokončeno %d/%d průchodů / vybrán %d (0 = původní šampión) / MSE před %.8f → po %.8f',
+          [FSnapshot.RefineCompleted, FSnapshot.RefinePasses, FSnapshot.RefineSelectedPass,
+           FSnapshot.RefineBaselineMSE, FSnapshot.ChampionMetrics.MSE]))
+      else Log('Výchozí validace dotrénování nebyla dokončena; původní checkpoint zachován.');
+    end;
     if FSmoke then begin
       CalibrateThreshold(nil); TestModel(nil);
       OutFile := ExtractFilePath(ParamStr(0)) + 'smoke-results.txt';

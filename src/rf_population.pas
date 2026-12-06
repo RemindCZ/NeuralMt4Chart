@@ -17,6 +17,7 @@ type
   public
     Loss: Double;
     Metrics: TMetrics;
+    TrainingWindows: QWord;
     ErrorText: string;
     constructor Create(AOwner: TPopulation; AIndex: Integer);
   end;
@@ -32,7 +33,9 @@ type
     FBest: Double;
     FSnapshot: TRunSnapshot;
     FNextID, FCommonWindow: Integer;
+    FStartedAt, FFinishedAt: QWord;
     FCursors: array of Integer;
+    procedure AppendMessage(const MessageText: string);
     procedure PublishWindow(Net: TNeuralNet; Origin: Integer; const X: TVector; Target: Double);
     procedure CreatePopulation;
     procedure ChangeArchitecture(var G: TGenome; R: TRandomStream);
@@ -81,14 +84,24 @@ begin
         if (FIndex = 0) and (I mod 16 = 0) then FOwner.PublishWindow(Net, Index, X, Y);
         if Net.IsGPU then begin
           Move(X[0], BatchX[I * Width], Width * SizeOf(Double)); BatchY[I] := Y;
-        end else Loss := Loss + Net.Train(X, Y);
+        end else begin Loss := Loss + Net.Train(X, Y); Inc(TrainingWindows); end;
       end;
-      if Net.IsGPU then Loss := Loss + Net.TrainBatch(BatchX, BatchY, Count) * Count;
+      if Net.IsGPU then begin
+        Loss := Loss + Net.TrainBatch(BatchX, BatchY, Count) * Count; Inc(TrainingWindows, Count);
+      end;
       Inc(N, Count);
     end;
     if N > 0 then Loss := Loss / N;
     Metrics := Evaluate(Net, FOwner.FData, dsValidation, 0, FOwner.FCommonWindow, @FOwner.ContinueWork);
   except on E: Exception do ErrorText := E.Message; end;
+end;
+
+procedure TPopulation.AppendMessage(const MessageText: string);
+var N: Integer;
+begin
+  { Volajici drzi FLock. Zpravy se neztraceji mezi dvema prekreslenimi okna. }
+  N := Length(FSnapshot.Messages); SetLength(FSnapshot.Messages, N + 1);
+  FSnapshot.Messages[N] := FormatDateTime('hh:nn:ss', Now) + '  ' + MessageText;
 end;
 
 procedure TPopulation.PublishWindow(Net: TNeuralNet; Origin: Integer; const X: TVector; Target: Double);
@@ -139,7 +152,7 @@ begin
   FSnapshot.TotalJobs := Config.Population * Config.Generations * Config.EpochsPerGeneration;
   FSnapshot.MessageText := 'Preparing population';
   if Assigned(InitialChampion) then begin
-    FChampion := InitialChampion.Clone; FChampion.TrainingSource := FData.Fingerprint;
+    FChampion := InitialChampion.Clone;
     FSnapshot.Champion := FChampion.Genome; FSnapshot.TotalJobs := 0;
     FSnapshot.MessageText := 'Šampión / příprava úplného tréninku';
   end else CreatePopulation;
@@ -259,6 +272,11 @@ begin
   FLock.Acquire;
   try
     Result := FSnapshot;
+    Result.Messages := Copy(FSnapshot.Messages, 0, Length(FSnapshot.Messages));
+    if FStartedAt > 0 then begin
+      if FFinishedAt > 0 then Result.ElapsedMS := FFinishedAt - FStartedAt
+      else Result.ElapsedMS := GetTickCount64 - FStartedAt;
+    end;
     Result.Scores := Copy(FSnapshot.Scores, 0, Length(FSnapshot.Scores));
     Result.WindowInputs := Copy(FSnapshot.WindowInputs, 0, Length(FSnapshot.WindowInputs));
     Result.LossHistory := Copy(FSnapshot.LossHistory, 0, Length(FSnapshot.LossHistory));
@@ -351,23 +369,35 @@ end;
 
 procedure TPopulation.RefineChampion;
 var Net, Selected: TNeuralNet; Order: array of Integer; R: TRandomStream;
-  A, B, Pass, I, J, T, Count, At, Width, N: Integer;
+  A, B, Pass, I, J, T, Count, At, Width, N, Trained: Integer;
   X, BatchX, BatchY: TVector; Y, Loss, BestRefined: Double; Metrics: TMetrics;
 begin
   if not Assigned(FChampion) or (FConfig.ChampionPasses = 0) then Exit;
-  Net := FChampion.Clone; R := nil;
+  Net := FChampion.Clone; Net.TrainingSource := FData.Fingerprint; R := nil;
   try
     SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
     FData.Bounds(dsTrain, Net.Genome.WindowSize, Net.Horizon, A, B);
     SetLength(Order, B - A + 1); for I := 0 to High(Order) do Order[I] := A + I;
     R := TRandomStream.Create(Net.Genome.Seed xor $46554C4C);
     Net.Genome.Rate := Net.Genome.Rate * 0.1;
-    BestRefined := 1e100; Width := Net.Genome.WindowSize * InputFeatures(Net.Genome.InputMode);
+    Width := Net.Genome.WindowSize * InputFeatures(Net.Genome.InputMode);
     FLock.Acquire;
     try
       FSnapshot.Refining := True; FSnapshot.RefinePasses := FConfig.ChampionPasses;
       FSnapshot.RefineTotal := Length(Order);
       FSnapshot.MessageText := 'Šampión / úplný trénink';
+    finally FLock.Release; end;
+    Metrics := Evaluate(Net, FData, dsValidation, 0, FCommonWindow, @ContinueWork);
+    if not ContinueWork then Exit;
+    BestRefined := Metrics.MSE;
+    FLock.Acquire;
+    try
+      FBest := BestRefined; FSnapshot.ChampionMetrics := Metrics;
+      FSnapshot.RefineBaselineMSE := BestRefined;
+      FSnapshot.RefineBaselineReady := True;
+      Inc(FSnapshot.ValidationWindows, Metrics.Count);
+      AppendMessage(Format('Před dotrénováním: šampión #%d / validace MSE %.8f / baseline %.8f / skill %.4f %% / %d oken',
+        [Net.Genome.ID, Metrics.MSE, Metrics.BaselineMSE, Metrics.Skill * 100, Metrics.Count]));
     finally FLock.Release; end;
     for Pass := 1 to FConfig.ChampionPasses do begin
       if not ContinueWork then Exit;
@@ -383,18 +413,26 @@ begin
         if not ContinueWork then Exit;
         Count := Min(Net.BatchCapacity, Length(Order) - At);
         SetLength(BatchX, Count * Width); SetLength(BatchY, Count);
-        for J := 0 to Count - 1 do begin
-          if not ContinueWork then Exit;
-          Net.Sample(FData, Order[At + J], X, Y);
-          if J mod 16 = 0 then PublishWindow(Net, Order[At + J], X, Y);
+        Trained := 0;
+        try
+          for J := 0 to Count - 1 do begin
+            if not ContinueWork then Exit;
+            Net.Sample(FData, Order[At + J], X, Y);
+            if J mod 16 = 0 then PublishWindow(Net, Order[At + J], X, Y);
+            if Net.IsGPU then begin
+              Move(X[0], BatchX[J * Width], Width * SizeOf(Double)); BatchY[J] := Y;
+            end else begin Loss := Loss + Net.Train(X, Y); Inc(Trained); end;
+          end;
           if Net.IsGPU then begin
-            Move(X[0], BatchX[J * Width], Width * SizeOf(Double)); BatchY[J] := Y;
-          end else Loss := Loss + Net.Train(X, Y);
+            Loss := Loss + Net.TrainBatch(BatchX, BatchY, Count) * Count; Trained := Count;
+          end;
+        finally
+          FLock.Acquire;
+          try
+            Inc(FSnapshot.TrainingWindows, Trained); FSnapshot.RefineSamples := At + Trained;
+          finally FLock.Release; end;
         end;
-        if Net.IsGPU then Loss := Loss + Net.TrainBatch(BatchX, BatchY, Count) * Count;
         Inc(At, Count);
-        FLock.Acquire;
-        try FSnapshot.RefineSamples := At; finally FLock.Release; end;
       end;
       Metrics := Evaluate(Net, FData, dsValidation, 0, FCommonWindow, @ContinueWork);
       if not ContinueWork then Exit;
@@ -403,13 +441,17 @@ begin
       if Metrics.MSE < BestRefined then begin Selected := Net.Clone; BestRefined := Metrics.MSE; end;
       FLock.Acquire;
       try
+        FSnapshot.RefineCompleted := Pass; Inc(FSnapshot.ValidationWindows, Metrics.Count);
         N := Length(FSnapshot.LossHistory);
         SetLength(FSnapshot.LossHistory, N + 1); SetLength(FSnapshot.ValidationHistory, N + 1);
         FSnapshot.LossHistory[N] := Loss / Length(Order); FSnapshot.ValidationHistory[N] := Metrics.MSE;
         if Assigned(Selected) then begin
           FChampion.Free; FChampion := Selected; FBest := Metrics.MSE;
           FSnapshot.Champion := FChampion.Genome; FSnapshot.ChampionMetrics := Metrics;
+          FSnapshot.RefineSelectedPass := Pass;
         end;
+        AppendMessage(Format('Dotrénování %d/%d / %d učebních oken / validace MSE %.8f / skill %.4f %% / vybraný průchod %d (0 = před dotrénováním)',
+          [Pass, FConfig.ChampionPasses, Length(Order), Metrics.MSE, Metrics.Skill * 100, FSnapshot.RefineSelectedPass]));
       finally FLock.Release; end;
     end;
   finally
@@ -422,6 +464,7 @@ procedure TPopulation.Execute;
 var Workers: array of TTrainWorker; Gen, Epoch, Offset, I, Count: Integer;
   Failure: string;
 begin
+  FLock.Acquire; try FStartedAt := GetTickCount64; finally FLock.Release; end;
   try
     for Gen := 1 to FConfig.Generations do begin
       if not ContinueWork then Break;
@@ -452,6 +495,8 @@ begin
                 Inc(FSnapshot.Scores[Offset + I].Epoch);
                 FSnapshot.Scores[Offset + I].Status := 'evaluated';
                 Inc(FSnapshot.CompletedJobs);
+                Inc(FSnapshot.TrainingWindows, Workers[I].TrainingWindows);
+                Inc(FSnapshot.ValidationWindows, Workers[I].Metrics.Count);
               finally FLock.Release; end;
             end;
           finally
@@ -466,6 +511,12 @@ begin
         PublishEpoch;
       end;
       if not ContinueWork then Break;
+      FLock.Acquire;
+      try
+        AppendMessage(Format('Generace %d/%d dokončena / šampión #%d / validace MSE %.8f / baseline %.8f / skill %.4f %% / %d oken',
+          [Gen, FConfig.Generations, FSnapshot.Champion.ID, FSnapshot.ChampionMetrics.MSE,
+           FSnapshot.ChampionMetrics.BaselineMSE, FSnapshot.ChampionMetrics.Skill * 100, FSnapshot.ChampionMetrics.Count]));
+      finally FLock.Release; end;
       if Gen < FConfig.Generations then Breed;
     end;
     if ContinueWork then RefineChampion;
@@ -475,6 +526,7 @@ begin
   end; end;
   FLock.Acquire;
   try
+    FFinishedAt := GetTickCount64;
     FSnapshot.Running := False; FSnapshot.Paused := False; FSnapshot.Finished := True;
     if FStop then FSnapshot.MessageText := 'Stopped; best validated model retained'
     else if FSnapshot.ErrorText <> '' then FSnapshot.MessageText := 'Experiment failed'

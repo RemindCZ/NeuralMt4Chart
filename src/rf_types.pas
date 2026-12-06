@@ -71,11 +71,17 @@ type
     LayerCount: Integer;
     Layers: TLayerSpecs;
   end;
+  TRunMessages = array of string;
   TRunSnapshot = record
     Running, Paused, Finished: Boolean;
     Generation, CompletedJobs, TotalJobs: Integer;
     Refining: Boolean;
     RefinePass, RefinePasses, RefineSamples, RefineTotal: Integer;
+    RefineCompleted, RefineSelectedPass: Integer;
+    RefineBaselineMSE: Double;
+    RefineBaselineReady: Boolean;
+    TrainingWindows, ValidationWindows, ElapsedMS: QWord;
+    Messages: TRunMessages;
     MessageText, ErrorText: string;
     Scores: TScores;
     LossHistory, ValidationHistory: TVector;

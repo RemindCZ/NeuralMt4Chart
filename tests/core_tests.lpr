@@ -122,9 +122,17 @@ begin
       Champion := P.ChampionCopy;
       try
         Check(Assigned(Champion), 'champion deep copy');
-        Check((Champion.FullTrainingPasses >= 1) and (Champion.FullTrainingPasses <= Config.ChampionPasses), 'retained champion completed full data passes');
-        Check(Champion.FullTrainingSamples = Data.TrainEnd - Champion.Horizon - Champion.Genome.WindowSize + 1,
+        Check((Snap.RefineCompleted = Config.ChampionPasses) and
+          (Champion.FullTrainingPasses = Snap.RefineSelectedPass), 'completed passes are distinct from the selected checkpoint');
+        Check(Snap.RefineTotal = Data.TrainEnd - Champion.Horizon - Champion.Genome.WindowSize + 1,
           'every eligible training window visited in a complete pass');
+        Check(Snap.ChampionMetrics.MSE <= Snap.RefineBaselineMSE, 'full refinement never worsens the evolutionary champion');
+        Check(Snap.TrainingWindows = QWord(Config.Population * Config.Generations * Config.EpochsPerGeneration * Config.SamplesPerEpoch +
+          Config.ChampionPasses * Snap.RefineTotal), 'actual training window count includes evolution and every complete pass');
+        Check(Snap.ValidationWindows = QWord((Snap.CompletedJobs + Config.ChampionPasses + 1) * Snap.ChampionMetrics.Count),
+          'validation counter includes each worker, initial champion and full pass');
+        Check(Length(Snap.Messages) = Config.Generations + Config.ChampionPasses + 1,
+          'generation and refinement reports survive missed UI refreshes');
         Check(Snap.ChampionMetrics.Count = Data.ValidationEnd - Data.TrainEnd - 16 - Champion.Horizon,
           'champion scored on the entire common validation partition');
         R := RunHoldout(Champion, Data, 2, 0, Rows);
@@ -708,7 +716,8 @@ begin
       Best:=Run.ChampionCopy;
       try
         Check((S.ErrorText='') and (S.TotalJobs=0) and (S.RefinePass=2),'standalone champion refinement without a new population');
-        Check((Best.Genome.ID=Net.Genome.ID) and (Best.FullTrainingPasses>=1),'standalone refinement keeps champion topology and identity');
+        Check((Best.Genome.ID=Net.Genome.ID) and (S.RefineCompleted=2) and
+          (S.ChampionMetrics.MSE<=S.RefineBaselineMSE),'standalone refinement preserves identity and the best validation result');
         Check((Net.Predict(X)=Before) and (Net.FullTrainingPasses=0),'refinement works on a private clone');
       finally Best.Free; end;
     finally Run.Free; end;
@@ -725,6 +734,53 @@ begin
       Check(S.Finished and not S.Running and not S.Paused and (S.ErrorText=''),'paused full refinement stops cleanly');
     finally Run.Free; end;
   finally Net.Free; Data.Free; end;
+end;
+
+procedure TestRefinementPreservesIncumbent;
+var Data: TMarketData; Net, Best: TNeuralNet; Run: TPopulation;
+  G: TGenome; C: TRunConfig; Before, After: TMetrics; S, Next: TRunSnapshot;
+  W, Kept: TVector; I, Mode: Integer; Started: QWord;
+begin
+  for Mode := 0 to 1 do begin
+    Data := TMarketData.Create; Net := nil; Run := nil; Best := nil;
+    try
+      Data.MakeDemo(800,17);
+      for I := Data.TrainEnd+1 to High(Data.Bars) do begin
+        Data.Bars[I].Open := 100; Data.Bars[I].High := 100;
+        Data.Bars[I].Low := 100; Data.Bars[I].Close := 100;
+      end;
+      G := SmallGenome(nkBPN); G.WindowSize := 8; G.InputMode := TInputMode(Mode);
+      Net := TNeuralNet.Create(G); Net.Horizon := 1;
+      Net.TrainingSource := 'original training fixture';
+      Net.PriceScale := Data.PriceScale; Net.VolumeScale := Data.VolumeScale;
+      W := Net.Weights; FillChar(W[0], Length(W)*SizeOf(Double), 0);
+      if Mode=1 then W[High(W)] := 0.5;
+      Before := Evaluate(Net,Data,dsValidation,0);
+      Check(Before.MSE=0,'flat validation fixture has an exact incumbent prediction');
+      C := DefaultRunConfig; C.ChampionPasses := 2;
+      Run := TPopulation.Create(Data,C,Net); Run.Start; Started := GetTickCount64;
+      repeat
+        Sleep(10); S := Run.Snapshot;
+        if GetTickCount64-Started>30000 then begin Run.RequestStop; raise Exception.Create('Incumbent guard timeout'); end;
+      until S.Finished;
+      Best := Run.ChampionCopy; After := Evaluate(Best,Data,dsValidation,0);
+      Check((S.ErrorText='') and (S.RefineCompleted=2) and (Length(S.ValidationHistory)=2),
+        'both full passes are evaluated even when they worsen the incumbent');
+      Check((S.ValidationHistory[0]>0) and (S.ValidationHistory[1]>0),
+        'training really produced worse candidates in the regression fixture');
+      Check((After.MSE=0) and (S.ChampionMetrics.MSE=0) and (S.RefineSelectedPass=0) and
+        (Best.FullTrainingPasses=0),'worse refinement cannot replace a better pre-refinement champion');
+      Kept := Best.Weights;
+      Check(CompareMem(@W[0],@Kept[0],Length(W)*SizeOf(Double)), 'incumbent weights remain byte-identical after rejected passes');
+      Check((Best.TrainingSource=Net.TrainingSource) and S.RefineBaselineReady,
+        'rejected refinement preserves the original training source and records completed baseline validation');
+      Check((S.TrainingWindows=QWord(2*S.RefineTotal)) and
+        (S.ValidationWindows=QWord(3*Before.Count)), 'rejected passes still count every training and validation window');
+      S.Messages[0] := 'caller change'; Sleep(20); Next := Run.Snapshot;
+      Check((Length(Next.Messages)=3) and (Next.Messages[0]<>'caller change') and (Next.ElapsedMS=S.ElapsedMS),
+        'run diagnostics are a private snapshot with a fixed completed duration');
+    finally Best.Free; Run.Free; Net.Free; Data.Free; end;
+  end;
 end;
 
 procedure TestProjectionAndBatch(GPU: Boolean; ModeInput: TInputMode = imReturns);
@@ -884,6 +940,7 @@ begin
     TestSlidingWindows;
     TestProjectionAndBatch(False); TestProjectionAndBatch(False,imPriceWindow);
     TestChampionRefinement;
+    TestRefinementPreservesIncumbent;
     if FindCmdLineSwitch('gpu') or FindCmdLineSwitch('-gpu') then begin
       if FindCmdLineSwitch('require-binary') or FindCmdLineSwitch('-require-binary') then
         Check(LSTMHasBinaryWeights,'binary GPU extension is loaded');
