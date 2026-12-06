@@ -52,7 +52,9 @@ begin
     ExecReturn := Data.Bars[I + Net.Horizon].Close / Data.Bars[I + 1].Open - 1;
     R := 0;
     if Side <> 0 then begin R := Side * ExecReturn - CostBps / 10000; Inc(Result.Trades); end;
-    Equity := Equity * Max(0, 1 + R); Peak := Max(Peak, Equity);
+    { Max(0, 1 + R) vybere v nekterych FPC pretezovani Single. Kapital drzime v Double. }
+    if R <= -1 then Equity := 0 else Equity := Equity * (1 + R);
+    Peak := Max(Peak, Equity);
     Result.MaxDrawdown := Max(Result.MaxDrawdown, 100 * (Peak - Equity) / Peak);
     SetLength(Result.Equity, N + 1); SetLength(Result.Predicted, N + 1); SetLength(Result.Actual, N + 1);
     Result.Equity[N] := 10000 * Equity;
@@ -105,7 +107,7 @@ begin
       if Forecasts[J]<-CostBps-Threshold then Side := -1;
       if Side<>0 then begin
         Inc(Trades); R := Side*Returns[J]-CostBps/10000;
-        Equity := Equity*Max(0,1+R);
+        if R <= -1 then Equity := 0 else Equity := Equity*(1+R);
       end;
       Peak := Max(Peak,Equity); Drawdown := Max(Drawdown,100*(Peak-Equity)/Peak);
     end;

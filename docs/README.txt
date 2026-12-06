@@ -1,4 +1,4 @@
-NN-REMIND 0.9.4 / NEURAL MARKET LABORATORY
+NN-REMIND 0.9.5 / NEURAL MARKET LABORATORY
 Tomáš Bělák / remind.cz
 =====================================
 
@@ -253,6 +253,9 @@ nepřenášejí. Původní scaler se odhaduje výhradně z TRAIN; cenový režim
 lokální vstupní okno. Pro porovnatelné MSE se oba výstupy převedou na log-výnos
 a vydělí uloženou odchylkou TRAIN. Train loss zůstává ve výstupních jednotkách
 sítě, jeho velikost proto není přímo srovnatelná s validační MSE.
+Graf tyto veličiny kreslí ve dvou oddělených pásech s vlastními stupnicemi.
+Trénink je průměrem populace, během úplných průchodů chybou dotrénovávané
+sítě; validace ukazuje nejlepší aktuální síť, během průchodů kandidáta.
 Populace používá společnou
 validační oblast danou maximální možnou délkou okna. Validační výběr používá
 VŠECHNY přípustné počátky, stejně jako závěrečné testovací metriky.
@@ -269,13 +272,18 @@ vzniká až při překročení uživatelem nastavených nákladů plus prahu. N�
 (1 bp = 0.01 %) pokrývají celý round-trip, včetně spreadu, provize a skluzu;
 neodvozují se automaticky ze sloupce SPREAD, jehož jednotka závisí na brokerovi.
 Jde o barový výzkumný simulátor, bez tickových fillů, swapů, marginu a order booku.
-CSV obsahuje čas signálu/vstupu/výstupu, predikci, realizovaný výnos, stranu,
+CSV obsahuje čas signálu/vstupu/výstupu, predikci, skutečný cíl modelu, stranu,
 vstupní a výstupní cenu, náklady a equity. Přidané sloupce input_mode
 (0=původní výnos, 1=cenové OHLC okno), window_bars, horizon_bars,
 threshold_bps a model_id určují použitý model a pevný rozhodovací práh.
 actual_log_return je výnos ke skutečnému cíli modelu, tedy OHLC4 nebo close.
 Simulovaný obchod má vždy vstup na dalším open a výstup na budoucím close;
 realizovaný obchodní výnos se proto může od actual_log_return lišit.
+CSV zahrnuje neprolínající se okamžiky po h svíčkách, včetně vynechaných
+obchodů se side=0. Celkové testovací MSE a skill v aplikaci používají všechna
+přípustná okna, proto se nemusí rovnat metrikám spočteným jen z CSV.
+Kapitál i výběr prahu se počítají v Double bez zaokrouhlení jednotlivých
+výnosových faktorů na Single.
 
 Opakované ladění podle testu ruší jeho nezávislost. Pro závěrečné rozhodnutí
 je třeba odložené období a následná dopředná validace. U načteného modelu nelze

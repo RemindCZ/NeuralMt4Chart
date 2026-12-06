@@ -216,3 +216,17 @@ Oba běhy zaznamenaly 10 569 učebních oken a 59 940 oken v dokončených
 validacích; vznikl model, holdout a vykreslení F8 i přesné topologie.
 Jde o krátké integrační běhy s odlišnými CPU/GPU rovnicemi, nikoli
 o porovnání predikční výkonnosti nebo doporučené nastavení trhu.
+
+OVĚŘENÍ ÚPRAV 0.9.5
+Win64 FPC 3.2.2 (s kontrolami i optimalizované sestavení) a Win32 FPC 3.0.0:
+301 kontrol. Win64 CUDA DLL 20300 na RTX 3060: 384 kontrol.
+Regresní výpočet porovnává kapitál po každém long i short obchodu
+s nezávislou bilancí zisku a poplatku v Double, tolerance 1e-8.
+Stejná přesnost platí při hledání prahu na validaci. Vyloučen nechtěný
+převod faktoru 1 + výnos na Single přetížením Math.Max s celočíselnou nulou.
+
+Ruční GUI kontrola na BTCUSD H1: trénink a validace mají samostatné grafy
+a popsané stupnice; poslední bod obou řad je vykreslen. Přehled populace
+ukazuje skill na čtyři desetinná místa. Krátký kontrolní běh dokončil 2/2
+úplné průchody a přehled správně uvedl checkpoint po prvním průchodu.
+Kontrolní instance byla ukončena, původní běžící aplikace nebyla měněna.

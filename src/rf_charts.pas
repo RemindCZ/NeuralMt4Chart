@@ -7,8 +7,10 @@ interface
 uses Classes, SysUtils, Math, Types, Graphics, Controls, rf_types, rf_data, rf_ui;
 
 type
-  TChartMode = (cmLines, cmCandles, cmWeights);
+  TChartMode = (cmLines, cmCandles, cmWeights, cmLearning);
   TLabChart = class(TCustomControl)
+  private
+    procedure PaintLearning;
   public
     TitleText, Subtitle, LegendA, LegendB: string;
     A, B: TVector;
@@ -189,6 +191,60 @@ begin
   Canvas.Font.Color := $999999; Canvas.TextOut(UI(Self,590), Height - UI(Self,29), 'Šedá: následná skutečnost v historii');
 end;
 
+procedure TLabChart.PaintLearning;
+var Middle, Count: Integer;
+  procedure Band(const Values: TVector; const Caption: string; Ink: TColor; Top, Bottom: Integer);
+  var R: TRect; I, X, Y, Step, Last: Integer; HighValue, V: Double; Connected: Boolean;
+    function PX(Index: Integer): Integer;
+    begin Result := R.Left + Round(Index * (R.Right - R.Left) / Max(1, Count - 1)); end;
+    function PY(Value: Double): Integer;
+    begin Result := R.Bottom - Round(Value / HighValue * (R.Bottom - R.Top)); end;
+  begin
+    R := Rect(UI(Self,70), Top + UI(Self,19), Width - UI(Self,14), Bottom - UI(Self,17));
+    Canvas.Font.Name := 'Tahoma'; Canvas.Font.Height := -UI(Self,11);
+    Canvas.Font.Color := Ink; Canvas.TextOut(R.Left, Top, Caption);
+    if (R.Bottom - R.Top < UI(Self,16)) or (R.Right <= R.Left) then Exit;
+    HighValue := 0;
+    for I := 0 to High(Values) do if Finite(Values[I]) then HighValue := Max(HighValue, Values[I]);
+    if HighValue > 0 then HighValue := HighValue * 1.08 else HighValue := 1;
+    Canvas.Font.Name := 'Consolas'; Canvas.Font.Height := -UI(Self,10);
+    for I := 0 to 2 do begin
+      Y := R.Top + (R.Bottom - R.Top) * I div 2;
+      Canvas.Pen.Color := GridColor; Canvas.Line(R.Left, Y, R.Right, Y);
+      Canvas.Font.Color := TextColor;
+      Canvas.TextOut(UI(Self,5), Y - UI(Self,5), FormatFloat('0.####', HighValue * (2 - I) / 2));
+    end;
+    for I := 0 to 4 do begin
+      X := R.Left + (R.Right - R.Left) * I div 4;
+      Canvas.Pen.Color := GridColor; Canvas.Line(X, R.Top, X, R.Bottom);
+    end;
+    if Length(Values) = 0 then begin
+      Canvas.TextOut(R.Left + UI(Self,8), R.Top + UI(Self,5), 'Čekám na vyhodnocení…'); Exit;
+    end;
+    Step := Max(1, Length(Values) div Max(1, R.Right - R.Left));
+    Canvas.Pen.Color := Ink; Canvas.Pen.Width := 1; Connected := False; I := 0; Last := High(Values);
+    repeat
+      V := Values[I];
+      if Finite(V) then begin
+        X := PX(I); Y := PY(V);
+        if Connected then Canvas.LineTo(X, Y) else Canvas.MoveTo(X, Y);
+        Connected := True;
+        if Last = 0 then Canvas.Line(X - 2, Y, X + 3, Y);
+      end else Connected := False;
+      if I = Last then Break;
+      I := Min(Last, I + Step);
+    until False;
+    Canvas.Font.Color := TextColor;
+    Canvas.TextOut(R.Left, R.Bottom + UI(Self,4), '1');
+    Canvas.TextOut(Max(R.Left, R.Right - UI(Self,114)), R.Bottom + UI(Self,4), 'vyhodnocení ' + IntToStr(Count));
+  end;
+begin
+  Count := Max(Length(A), Length(B)); Middle := (Height + UI(Self,48)) div 2;
+  { Lokalni cena a log-vynos nemaji spolecnou stupnici, i kdyz se oba jmenuji chyba. }
+  Band(A, LegendA, Green, UI(Self,48), Middle - UI(Self,6));
+  Band(B, LegendB, Amber, Middle + UI(Self,4), Height - UI(Self,4));
+end;
+
 procedure TLabChart.Paint;
 var R: TRect; I, J, N, X, Y, X2, Y2, Start, Finish, Cols, Cell, K: Integer;
   MinV, MaxV, Span, V, OpenV, CloseV: Double; C: TColor;
@@ -214,6 +270,7 @@ begin
   Canvas.TextOut(UI(Self,12), UI(Self,10), TitleText);
   Canvas.Font.Style := []; Canvas.Font.Height := -UI(Self,11); Canvas.Font.Color := $8E8B80;
   Canvas.TextOut(UI(Self,12), UI(Self,29), Subtitle);
+  if Mode = cmLearning then begin PaintLearning; Exit; end;
   R := Rect(UI(Self,62), UI(Self,54), Width - UI(Self,14), Height - UI(Self,29));
   if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
   if Mode = cmWeights then begin

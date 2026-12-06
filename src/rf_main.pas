@@ -331,8 +331,10 @@ begin
   FPrediction := Chart(FTopPair, alClient, '02  /  VALIDAČNÍ PREDIKCE', 'Logaritmické výnosy [bp] / zmrazená nejlepší síť');
   FPrediction.LegendA := 'predikce'; FPrediction.LegendB := 'skutečnost';
   FBottomPair := Panel(Self, FLabTab, alClient, 260);
-  FLoss := Chart(FBottomPair, alLeft, '03  /  PRŮBĚH UČENÍ', 'Průměrný train loss / nejlepší validační MSE');
-  FLoss.LegendA := 'train (½ MSE)'; FLoss.LegendB := 'validace (MSE)';
+  FLoss := Chart(FBottomPair, alLeft, '03  /  PRŮBĚH UČENÍ', 'Samostatná měřítka / epochy a úplné průchody');
+  FLoss.Mode := cmLearning;
+  FLoss.LegendA := 'Trénink: ½ MSE ve výstupní škále sítě';
+  FLoss.LegendB := 'Validace: MSE log-výnosu / σ²';
   FTopology := TTopologyView.Create(Self); FTopology.Parent := FBottomPair;
   FTopology.Overview := True; FTopology.Align := alClient; FTopology.OnDblClick := @OpenTopology;
   FWindowTab := Page('Posuvné okno / učení');
@@ -629,7 +631,7 @@ begin
     S := FSnapshot.Scores[I]; Values[0] := IntToStr(S.Genome.ID); Values[1] := KindName(S.Genome.Kind);
     Values[2] := IntToStr(S.Genome.WindowSize); Values[3] := IntToStr(HiddenNeuronCount(S.Genome)); Values[4] := IntToStr(S.Epoch);
     Values[5] := FormatFloat('0.00000', S.TrainLoss); Values[6] := FormatFloat('0.00000', S.Validation.MSE);
-    Values[7] := FormatFloat('0.0', S.Validation.Skill * 100); Values[8] := S.Status;
+    Values[7] := FormatFloat('0.0000', S.Validation.Skill * 100); Values[8] := S.Status;
     Values[9] := IntToStr(S.Genome.ParentID); Values[10] := FormatFloat('0.00000', S.Genome.Rate); Values[11] := IntToStr(Int64(S.Genome.Seed));
     Shape := EffectiveGenome(S.Genome); Values[12] := IntToStr(Shape.LayerCount); Values[13] := TopologyText(Shape);
     for J := 0 to 13 do begin FGrid.Cells[J, I + 1] := Values[J]; if J < 9 then FMiniGrid.Cells[J, I + 1] := Values[J]; end;
@@ -688,8 +690,17 @@ begin
   P := FModel.OutputReturn(FData, High(FData.Bars), FModel.Predict(X));
   FModelInfo.Lines.Add(''); FModelInfo.Lines.Add('Poslední predikce: ' + FormatFloat('0.00', P * 10000) + ' bp');
   FModelInfo.Lines.Add('Odhad ceny: ' + FormatFloat('0.00000', FData.Bars[High(FData.Bars)].Close * Exp(Clamp(P, -20, 20))));
-  FModelInfo.Lines.Add(Format('Uložený checkpoint: po %d úplných průchodech × %d vzorků',
-    [FModel.FullTrainingPasses, FModel.FullTrainingSamples]));
+  if FModel.FullTrainingPasses > 0 then
+    FModelInfo.Lines.Add(Format('Checkpoint: po %d úplných průchodech × %d vzorků',
+      [FModel.FullTrainingPasses, FModel.FullTrainingSamples]))
+  else FModelInfo.Lines.Add('Checkpoint bez přijatého úplného dotrénování.');
+  if Assigned(FRun) and (FSnapshot.RefinePasses > 0) then begin
+    FModelInfo.Lines.Add(Format('Dokončené průchody v tomto běhu: %d / %d',
+      [FSnapshot.RefineCompleted, FSnapshot.RefinePasses]));
+    if FSnapshot.RefineBaselineReady and (FSnapshot.RefineCompleted > 0) and
+      (FSnapshot.RefineSelectedPass = 0) then
+      FModelInfo.Lines.Add('Ponechán šampión před dotrénováním: žádný průchod nezlepšil validaci.');
+  end;
   FPrediction.Invalidate; FTopology.Invalidate; FWeights.Invalidate;
   RefreshForecast(True);
 end;

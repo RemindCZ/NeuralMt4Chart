@@ -687,7 +687,9 @@ begin
       if Abs(P)>2+First.ThresholdBps then begin
         if P>0 then Side := 1 else Side := -1;
         R := D.Bars[I+N.Horizon].Close/D.Bars[I+1].Open-1;
-        Equity := Equity*Max(0,1+Side*R-2/10000); Inc(Trades);
+        Equity := Equity + Equity*Side*R - Equity*2/10000;
+        if Equity < 0 then Equity := 0;
+        Inc(Trades);
       end;
       Inc(I,N.Horizon);
     end;
@@ -847,6 +849,34 @@ begin
   finally Decoded.Free; Rows.Free; Data.Free; end;
 end;
 
+procedure TestHoldoutPrecision;
+var D: TMarketData; Net: TNeuralNet; G: TGenome; Report: TBacktest;
+  Rows, Fields: TStringList; I, Side: Integer;
+  Balance, Profit, Fee, MaxError: Double;
+begin
+  D := TMarketData.Create; Rows := TStringList.Create; Fields := TStringList.Create; Net := nil;
+  try
+    D.MakeDemo(800,17); G := SmallGenome(nkBPN); Net := TNeuralNet.Create(G);
+    Net.PriceScale := D.PriceScale; Net.VolumeScale := D.VolumeScale; Net.Horizon := 3;
+    for I := 0 to High(Net.Weights) do Net.Weights[I] := 0;
+    Fields.StrictDelimiter := True; Fields.Delimiter := ';';
+    for Side := -1 to 1 do if Side <> 0 then begin
+      Net.Weights[High(Net.Weights)] := Side * 2;
+      Report := RunHoldout(Net,D,2,0,Rows); Balance := 10000; MaxError := 0;
+      for I := 1 to Rows.Count - 1 do begin
+        Fields.DelimitedText := Rows[I];
+        Profit := Balance * StrToInt(Fields[5]) * (ReadReal(Fields[7])/ReadReal(Fields[6])-1);
+        Fee := Balance * ReadReal(Fields[8])/10000;
+        Balance := Balance + Profit - Fee;
+        if Balance < 0 then Balance := 0;
+        MaxError := Max(MaxError,Abs(Report.Equity[I-1]-Balance));
+      end;
+      Check((Report.Trades=Rows.Count-1) and (Report.Trades>30), 'precision fixture executes long or short trades');
+      Check(MaxError<1e-8, 'holdout equity matches a Double cash ledger at every trade');
+    end;
+  finally Net.Free; Fields.Free; Rows.Free; D.Free; end;
+end;
+
 procedure TestSlidingWindows;
 var D: TMarketData; X, Changed, Shifted: TVector; S, NextScale: TWindowScale;
   I,J,A,B: Integer; Y, Y2, Error, Price, MSE, Base: Double; Bad: Boolean;
@@ -937,6 +967,7 @@ begin
     TestReviewedIOAndInheritance;
     TestBinaryCheckpoints;
     TestValidationThreshold;
+    TestHoldoutPrecision;
     TestSlidingWindows;
     TestProjectionAndBatch(False); TestProjectionAndBatch(False,imPriceWindow);
     TestChampionRefinement;
