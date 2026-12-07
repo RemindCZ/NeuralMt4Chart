@@ -338,3 +338,35 @@ se počítá z equity po uzavřených obchodech, nikoli z každého ticku.
 Náklady jsou pevné modelové hodnoty; skutečný spread, skluz a swap
 mohou být jiné. Navazující učení zachovává tento checkpoint zvlášť
 a znovu neotevírá dříve použité závěrečné úseky.
+
+ZPĚTNÝ TEST ZMRAZENÉHO ŠAMPIÓNA 31 NA ROCE 2026
+Na výslovný požadavek byl původní model 31 vyhodnocen na dosavadní části
+roku 2026. Váhy, nastavení FT, prahy, TP/SL, riziko a náklady zůstaly
+beze změny. Neproběhlo žádné dotrénování ani genetický výběr.
+Jde o zpětné vyhodnocení; část období již byla použita při výzkumu jiných
+modelů a není vydávána za nový dosud nepozorovaný závěrečný test.
+Původní registr použitých testů a všechny otisky modelu zůstaly zachovány.
+
+Nový export MT5 EURAUD H1 má 6801 svíček od 2025-11-03 00:00 do
+2026-12-07 09:00. Obsahuje i srpen až listopad 2026, které v původním
+CSV chyběly; nebyly synteticky doplňovány. Rok 2025 slouží pouze jako
+vstupní historie FT. Poslední exportovaný řádek byl vynechán.
+Zdroj SHA256:
+60202230808e220c5e5d450a906b3c02c6ffcb1df516ef70896e4aced0bba324
+
+Hodnocené období: 2026-01-02 až 2026-12-07 08:00, tedy část roku.
+5745 počátků s úplným horizontem 48 svíček, poslední signál 2026-12-03
+08:00. První obchod vstoupil 2026-01-02 01:00, poslední skončil
+2026-12-04 07:00. Celkem 192 obchodů, 83 ziskových při běžných nákladech,
+žádný nejednoznačný zásah obou bariér. Výsledek:
+  náklady 2 bp: -4.024031 %, propad po uzavření obchodů 6.340232 %;
+  zátěž 5 bp:   -8.923819 %, propad po uzavření obchodů 10.072681 %.
+Riziko 0.5 %, expozice nejvýše 1x; náklady jsou modelové round-trip hodnoty.
+Nejde o tickový propad otevřených pozic ani o simulaci skutečného swapu.
+
+Před výpočtem byly uloženy SHA256 vah, dat a parametrů. Stejný postup
+nejprve reprodukoval všech 121 dříve uložených obchodů roku 2013 přesně.
+Nezávislý OHLC audit 2026: PASS, maximální odchylka equity 3.10e-11.
+SHA256 exportu 192 obchodů:
+dc82292d229dbe5f1074308ebf0c0b85109fff19b5a75ba37b01cffa4075410a
+Zisk modelu z května až prosince 2013 se v roce 2026 nepotvrdil.
