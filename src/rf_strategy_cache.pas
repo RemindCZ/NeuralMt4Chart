@@ -34,6 +34,8 @@ type
     destructor Destroy; override;
     function Read(out S: TStrategySample; out X: TVector): Boolean;
     procedure Rewind;
+    procedure SeekSample(Index: Int64);
+    procedure SeekOrigin(Origin: Integer);
   end;
 
 function FileFingerprint(const FileName: string): LongWord;
@@ -119,6 +121,24 @@ begin F.Free; inherited Destroy; end;
 
 procedure TStrategyCacheReader.Rewind;
 begin F.Position := SizeOf(Header); FRead := 0; end;
+
+procedure TStrategyCacheReader.SeekSample(Index: Int64);
+begin
+  if (Index<0) or (Index>Header.Count) then raise Exception.Create('Invalid strategy cache position');
+  F.Position := SizeOf(Header)+Index*(SizeOf(TStrategySample)+Int64(Header.Width)*SizeOf(Single));
+  FRead := Index;
+end;
+
+procedure TStrategyCacheReader.SeekOrigin(Origin: Integer);
+var L,H,M: Int64; S: TStrategySample; X: TVector;
+begin
+  L := 0; H := Header.Count;
+  while L<H do begin
+    M := L+(H-L) div 2; SeekSample(M); Read(S,X);
+    if S.Origin<Origin then L := M+1 else H := M;
+  end;
+  SeekSample(L);
+end;
 
 function TStrategyCacheReader.Read(out S: TStrategySample; out X: TVector): Boolean;
 var I: Integer;

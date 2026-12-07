@@ -50,7 +50,13 @@ int NPChoose(const double &x[],double &expectedR) {
    if(x[0]<NPQuality || x[1]==0) return -1;
    expectedR=-1e100; int action=-1;
    for(int i=0;i<NPActions;i++) if((NPMask & (1<<i))!=0 && y[i]>expectedR) { expectedR=y[i]; action=i; }
-   if(!MathIsValidNumber(expectedR) || expectedR<=NPMargin) return -1;
+   double penalty=0;
+   if(NPCalibrated!=0) {
+      if(NPCalReady==0) { expectedR=0; return -1; }
+      expectedR=NPCalOffset+NPCalSlope*NNClamp(expectedR,NPCalLow,NPCalHigh);
+      penalty=NPCalPenalty;
+   }
+   if(!MathIsValidNumber(expectedR) || expectedR-penalty<=NPMargin) return -1;
    return action;
 }
 double NPRiskExposure(double entry,int action) {

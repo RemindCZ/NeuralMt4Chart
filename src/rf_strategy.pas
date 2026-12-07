@@ -5,13 +5,13 @@ unit rf_strategy;
 interface
 
 uses Classes, SysUtils, Math, DateUtils, IniFiles, rf_types, rf_data,
-  rf_fourier, rf_io;
+  rf_fourier, rf_io, rf_calibration;
 
 const
   PolicyFeatures = 24;
   PolicyActions = 18;
   PolicyActionMask = (1 shl PolicyActions)-1;
-  PolicyVersion = 1;
+  PolicyVersion = 2;
 
 type
   TPolicyInput = array[0..PolicyFeatures-1] of Double;
@@ -28,6 +28,7 @@ type
     Hidden, ActionMask: Integer;
     Rate, Momentum, Margin, MinimumQuality: Double;
     RiskFraction, MaxExposure, CostBps, StressCostBps, DistanceScale: Double;
+    MeanSquaredLoss: Boolean;
   end;
   TTradingPolicy = class
   private
@@ -35,11 +36,13 @@ type
   public
     Config: TPolicyConfig;
     Weights, Velocity: TVector;
+    Calibration: TReturnCalibration;
     constructor Create(const C: TPolicyConfig; Seed: LongWord);
     function Predict(const X: TPolicyInput): TActionValues;
     function Gradient(const X: TPolicyInput; const Y: TActionValues; out G: TVector): Double;
     function Train(const X: TPolicyInput; const Y: TActionValues): Double;
     function Choose(const X: TPolicyInput; out ExpectedR: Double): Integer;
+    function Rank(const X: TPolicyInput; out RawR: Double): Integer;
     function Clone: TTradingPolicy;
     function Offspring(Rng: TRandomStream; Mutation: Double; Mate: TTradingPolicy): TTradingPolicy;
     procedure Save(const FileName: string);
@@ -78,6 +81,7 @@ begin
   Result.RiskFraction := 0.005; Result.MaxExposure := 1;
   Result.CostBps := 5; Result.StressCostBps := 10;
   Result.DistanceScale := 1;
+  Result.MeanSquaredLoss := False;
 end;
 
 procedure ValidatePolicy(const C: TPolicyConfig);
@@ -237,7 +241,8 @@ begin
     B := OutOffset+I*(Config.Hidden+1); S := Weights[B+Config.Hidden];
     for J := 0 to High(H) do S := S+H[J]*Weights[B+J];
     E := S-Y[I]; D := Clamp(E,-1,1)/PolicyActions;
-    if Abs(E)<=1 then Result := Result+0.5*E*E/PolicyActions
+    if Config.MeanSquaredLoss then D := E/PolicyActions;
+    if Config.MeanSquaredLoss or (Abs(E)<=1) then Result := Result+0.5*E*E/PolicyActions
     else Result := Result+(Abs(E)-0.5)/PolicyActions;
     G[B+Config.Hidden] := D;
     for J := 0 to High(H) do begin G[B+J] := D*H[J]; DH[J] := DH[J]+D*Weights[B+J]; end;
@@ -252,6 +257,7 @@ end;
 function TTradingPolicy.Train(const X: TPolicyInput; const Y: TActionValues): Double;
 var G: TVector; I: Integer;
 begin
+  Calibration.Ready := False;
   Result := Gradient(X,Y,G);
   for I := 0 to High(Weights) do begin
     Velocity[I] := Config.Momentum*Velocity[I]-Config.Rate*(Clamp(G[I],-5,5)+1e-5*Weights[I]);
@@ -259,23 +265,36 @@ begin
   end;
 end;
 
-function TTradingPolicy.Choose(const X: TPolicyInput; out ExpectedR: Double): Integer;
+function TTradingPolicy.Rank(const X: TPolicyInput; out RawR: Double): Integer;
 var P: TActionValues; I: Integer;
 begin
-  Result := -1; ExpectedR := 0; P := Predict(X);
+  Result := -1; RawR := 0; P := Predict(X);
   if (X[0]<Config.MinimumQuality) or (X[1]=0) then Exit;
-  ExpectedR := -1e100;
+  RawR := -1e100;
   for I := 0 to PolicyActions-1 do
-    if ((Config.ActionMask and (1 shl I))<>0) and (P[I]>ExpectedR) then begin
-      Result := I; ExpectedR := P[I];
+    if ((Config.ActionMask and (1 shl I))<>0) and (P[I]>RawR) then begin
+      Result := I; RawR := P[I];
     end;
-  if not Finite(ExpectedR) or (ExpectedR<=Config.Margin) then Result := -1;
+  if not Finite(RawR) then Result := -1;
+end;
+
+function TTradingPolicy.Choose(const X: TPolicyInput; out ExpectedR: Double): Integer;
+var Penalty: Double;
+begin
+  Result := Rank(X,ExpectedR); if Result<0 then Exit;
+  Penalty := 0;
+  if Calibration.Enabled then begin
+    if not Calibration.Ready then begin Result := -1; ExpectedR := 0; Exit; end;
+    ExpectedR := CalibratedReturn(Calibration,ExpectedR); Penalty := Calibration.Penalty;
+  end;
+  if not Finite(ExpectedR) or (ExpectedR-Penalty<=Config.Margin) then Result := -1;
 end;
 
 function TTradingPolicy.Clone: TTradingPolicy;
 begin
   Result := TTradingPolicy.Create(Config,1);
   Result.Weights := Copy(Weights,0,Length(Weights)); Result.Velocity := Copy(Velocity,0,Length(Velocity));
+  Result.Calibration := Calibration;
 end;
 
 function TTradingPolicy.Offspring(Rng: TRandomStream; Mutation: Double; Mate: TTradingPolicy): TTradingPolicy;
@@ -289,6 +308,8 @@ begin
   if Rng.Uniform<Mutation then C.ActionMask := C.ActionMask xor (1 shl Rng.Pick(PolicyActions));
   if C.ActionMask=0 then C.ActionMask := PolicyActionMask;
   Result := TTradingPolicy.Create(C,LongWord(1+Rng.Pick(1000000000)));
+  Result.Calibration.Enabled := Calibration.Enabled;
+  Result.Calibration.MinimumCount := Calibration.MinimumCount;
   for I := 0 to Min(C.Hidden,Config.Hidden)-1 do
     for J := 0 to PolicyFeatures do Result.Weights[I*(PolicyFeatures+1)+J] := Weights[I*(PolicyFeatures+1)+J];
   for I := 0 to PolicyActions-1 do begin
@@ -315,6 +336,8 @@ begin
     F.WriteString('Policy','RiskFraction',RealText(Config.RiskFraction)); F.WriteString('Policy','MaxExposure',RealText(Config.MaxExposure));
     F.WriteString('Policy','CostBps',RealText(Config.CostBps)); F.WriteString('Policy','StressCostBps',RealText(Config.StressCostBps));
     F.WriteString('Policy','DistanceScale',RealText(Config.DistanceScale));
+    F.WriteBool('Policy','MeanSquaredLoss',Config.MeanSquaredLoss);
+    WriteCalibration(F,Calibration);
     F.WriteInteger('Policy','Weights',Length(Weights));
     for I := 0 to High(Weights) do begin
       F.WriteString('Weights',IntToStr(I),RealText(Weights[I]));
@@ -329,7 +352,7 @@ var F: TMemIniFile; C: TPolicyConfig; I: Integer;
 begin
   Result := nil; F := TMemIniFile.Create(FileName);
   try
-    if F.ReadInteger('Policy','Version',0)<>PolicyVersion then raise Exception.Create('Unknown policy version');
+    if not (F.ReadInteger('Policy','Version',0) in [1,PolicyVersion]) then raise Exception.Create('Unknown policy version');
     C := DefaultPolicyConfig; C.Hidden := F.ReadInteger('Policy','Hidden',0);
     C.ActionMask := F.ReadInteger('Policy','Actions',0);
     C.Rate := ReadReal(F.ReadString('Policy','Rate','')); C.Momentum := ReadReal(F.ReadString('Policy','Momentum',''));
@@ -337,7 +360,9 @@ begin
     C.RiskFraction := ReadReal(F.ReadString('Policy','RiskFraction','')); C.MaxExposure := ReadReal(F.ReadString('Policy','MaxExposure',''));
     C.CostBps := ReadReal(F.ReadString('Policy','CostBps','')); C.StressCostBps := ReadReal(F.ReadString('Policy','StressCostBps',''));
     C.DistanceScale := ReadReal(F.ReadString('Policy','DistanceScale','1'));
+    C.MeanSquaredLoss := F.ReadBool('Policy','MeanSquaredLoss',False);
     Result := TTradingPolicy.Create(C,1);
+    Result.Calibration := ReadCalibration(F);
     if F.ReadInteger('Policy','Weights',0)<>Length(Result.Weights) then raise Exception.Create('Policy weight count mismatch');
     for I := 0 to High(Result.Weights) do begin
       Result.Weights[I] := ReadReal(F.ReadString('Weights',IntToStr(I),''));

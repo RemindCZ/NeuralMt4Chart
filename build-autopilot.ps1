@@ -17,6 +17,10 @@ if($Tests){
   if($LASTEXITCODE -ne 0){throw 'Strategy tests compilation failed'}
   & (Join-Path $outputDir 'strategy_tests.exe')
   if($LASTEXITCODE -ne 0){throw 'Strategy tests failed'}
+    & $compiler.FullName @compilerArgs 'tests\walkforward_tests.lpr'
+    if($LASTEXITCODE -ne 0){throw 'Walk-forward tests compilation failed'}
+    & (Join-Path $outputDir 'walkforward_tests.exe')
+    if($LASTEXITCODE -ne 0){throw 'Walk-forward tests failed'}
 }
 & $compiler.FullName @compilerArgs 'tools\autotrain.lpr'
 if($LASTEXITCODE -ne 0){throw 'Autonomous trainer compilation failed'}
@@ -25,3 +29,5 @@ Write-Output ('Built: '+(Join-Path $outputDir 'autotrain.exe'))
 if($LASTEXITCODE -ne 0){throw 'Strategy exporter compilation failed'}
 & $compiler.FullName @compilerArgs 'tools\strategy_report.lpr'
 if($LASTEXITCODE -ne 0){throw 'Strategy report compilation failed'}
+& $compiler.FullName @compilerArgs 'tools\walkforward.lpr'
+if($LASTEXITCODE -ne 0){throw 'Walk-forward trainer compilation failed'}

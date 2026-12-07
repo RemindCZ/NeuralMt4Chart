@@ -146,6 +146,12 @@ begin
       C.Margin:=0.05; C.DistanceScale:=1+CaseNo*0.5; if CaseNo=1 then C.ActionMask:=511;
       if CaseNo=2 then C.ActionMask:=PolicyActionMask-511;
       Policy:=TTradingPolicy.Create(C,CaseNo+457);
+      if CaseNo>=2 then begin
+        Policy.Calibration.Enabled:=True; Policy.Calibration.Ready:=CaseNo=2;
+        Policy.Calibration.MinimumCount:=24; Policy.Calibration.Count:=30;
+        Policy.Calibration.Offset:=0.12; Policy.Calibration.Slope:=0.5;
+        Policy.Calibration.Penalty:=0.05; Policy.Calibration.Low:=-0.2; Policy.Calibration.High:=0.3;
+      end;
       try
         Rows.Clear; Features.Clear; PolicyRows.Clear;
         Base:=Root+'portable-'+IntToStr(9000+CaseNo);

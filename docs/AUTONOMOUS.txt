@@ -37,6 +37,7 @@ Automatická populace zde používá CPU; ruční laboratoř nadále podporuje
 vlastní vícevrstvé sítě a GPU LSTM.
 
 ČASOVÉ ODDĚLENÍ
+Následující procentní rozdělení platí pro standardní autonomní režim.
 Poslední řádek CSV se preventivně vynechá jako případně neuzavřená svíčka.
 Ze zbývající historie slouží prvních 40 % pro kvalitu FT, dalších 20 % pro
 učení TP/SL, dalších 20 % pro validaci a posledních 20 % pro závěrečný test.
@@ -129,3 +130,62 @@ SESTAVENÍ
 Sestaví autonomní konzoli, exportér a výpis validace. GUI sestavuje build.ps1.
 Testy kontrolují analytické gradienty, hranice dat, bariéry, obnovu populace,
 navazující trénink, oddělení testu a přesnost přenosu do MQL5.
+
+PRŮBĚŽNÁ ČASOVÁ OKNA
+V autonomní laboratoři zaškrtni Průběžná časová okna a otevři Nastavit okna.
+Zvol první hodnocené datum, konec (bez daného dne) a délky pěti oddílů.
+Výchozí krok používá 18 měsíců učení kvality FT, dalších 18 měsíců učení
+TP/SL, 3 měsíce kalibrace, 3 měsíce výběru a následující 3 měsíce testu.
+Potom se všechna období posunou o 3 měsíce. Začátek dat musí předcházet
+celému prvnímu učebnímu období i vstupní historii FT. Poslední čtvrtletí
+může být kratší, pokud CSV končí dříve. Poslední řádek se opět vynechává.
+
+Krok oken musí být 1, pole Pokračovat ze šampióna prázdné. V každém kroku
+vzniká nová populace; dědičnost vah a momentum fungují uvnitř tohoto kroku.
+Genetika ani gradient neuvidí jeho následující test. Každý průchod využije
+všechna přípustná učební okna. Bloky o délce nejméně jednoho horizontu se
+deterministicky promíchají; uvnitř bloku zůstává chronologické pořadí.
+Učební cíle, kalibrace i pozice končí před hranicí příslušného oddílu.
+
+Standardní politika zachovává původní Huberovu ztrátu. Časová okna používají
+MSE čistého R, aby se učil aritmetický průměr výsledků. Skóre kvality FT se
+nadále učí odděleně. Kalibrace pak vyhodnotí právě akci, kterou syrová síť
+vybírá, na nepřekrývajících se horizontech samostatného předchozího období.
+Uloží monotónní přímku se staženým sklonem, rozsah odhadů a rezervu
+nejistoty. Mimo tento rozsah neextrapoluje. Nejméně 24 oken je výchozí
+podmínkou připravenosti. Rezerva 1,28 × odhad chyby průměru je heuristika;
+neznamená garantovaný interval spolehlivosti ani jistotu jednotlivého obchodu.
+Obchod se připustí, jen když kalibrovaný odhad po odečtení rezervy překročí
+práh sítě. Nové gradientní učení či mutace zneplatní starou kalibraci.
+Model s neplatnou kalibrací žádný obchod nepovolí. Verze policy.ini je 2;
+staré modely verze 1 se stále načítají beze změny původního rozhodování.
+
+Kalibrace a výběr jsou různá období. Vítěz je zmrazen před otevřením testu.
+Při obnově se kontrolují otisky obou sítí i vazba výsledku na vybraný model.
+Výsledky všech období zůstávají zachované, včetně modelů, které nesplnily
+validační způsobilost. To je výzkumné vyhodnocení, ne automatické schválení
+modelu k obchodování. Testovaná data mohou v pozdějším kroku přirozeně
+vstoupit do minulosti pro učení. Ručně měnit parametry podle těchto testů
+znamená další vývoj; neudělá to z opakovaného výsledku nezávislý holdout.
+
+Ulož konfiguraci z GUI, potom lze spustit:
+  bin\walkforward.exe walkforward.ini
+  python tools\walkforward_report.py runs\walk-001 exports\walk-001
+Report vyžaduje dokončení všech kroků. Přepočítá equity a přesnost ze všech
+obchodů/predikcí, porovná stejné sítě bez kalibrace a FT s pevnou akcí TP2/SL1.
+Exporty trades.csv, raw-trades.csv a ft-trades.csv lze nezávisle zkontrolovat
+nástrojem audit_strategy.py. Parametry nákladů a horizontu musí odpovídat běhu.
+Predikční MSE se měří i v časech, kdy síť neobchoduje, a porovnává se také
+s konstantním průměrem dostupným před testem. Nulový počet obchodů není
+důkazem predikční schopnosti. Překrývající se testovací cíle nejsou nezávislé
+vzorky pro odhad statistické významnosti.
+
+Stop/pauza fungují stejně jako u standardního běhu. Po přerušení před
+zmrazením se opakuje celé nedokončené časové okno; po zmrazení se již
+jen dokončí vyhodnocení pevných vah. Tlačítko jednorázového závěrečného
+testu se v tomto režimu nepoužívá. Původní holdouts.ini se nepřepisuje.
+
+GUI i MT5 ukazují kalibrovaný očekávaný výsledek; práh navíc odečítá rezervu.
+Export zůstává indikátorem bez obchodních příkazů. Pro aktuální živé použití
+je nutné zvlášť ověřit čerstvá data a skutečné náklady; historický přepočet
+nezachycuje tickový spread, skluz ani swap.

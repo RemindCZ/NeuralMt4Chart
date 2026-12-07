@@ -81,7 +81,7 @@ begin
     Define('NNGPU', LowerCase(BoolToStr(Net.IsGPU, True)));
     Define('NNFlat', LowerCase(BoolToStr(FlattenedInput(G), True)));
     Define('NNPriceScale', RealText(Net.PriceScale)); Define('NNVolumeScale', RealText(Net.VolumeScale));
-    Source := Net.TrainingSource; At := Pos(' / quality',Source);
+    Source := Net.TrainingSource; At := Pos(' / ',Source);
     if At>0 then Source := Copy(Source,1,At-1);
     Source := ExtractFileName(Source);
     Define('NNSource', QuotedMQL(Source));
@@ -139,6 +139,13 @@ begin
       Define('NPCost',RealText(Policy.Config.CostBps));
       Define('NPStressCost',RealText(Policy.Config.StressCostBps));
       Define('NPDistanceScale',RealText(Policy.Config.DistanceScale));
+      Define('NPCalibrated',IntToStr(Ord(Policy.Calibration.Enabled)));
+      Define('NPCalReady',IntToStr(Ord(Policy.Calibration.Ready)));
+      Define('NPCalOffset',RealText(Policy.Calibration.Offset));
+      Define('NPCalSlope',RealText(Policy.Calibration.Slope));
+      Define('NPCalPenalty',RealText(Policy.Calibration.Penalty));
+      Define('NPCalLow',RealText(Policy.Calibration.Low));
+      Define('NPCalHigh',RealText(Policy.Calibration.High));
       S.Add('// Frozen neural TP/SL policy; expected R is an estimate, not a probability.');
       S.Add('double NPWeights[]={');
       W := Policy.Weights; I := 0;

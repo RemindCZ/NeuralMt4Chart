@@ -98,7 +98,8 @@ function LoadAutoConfig(const FileName: string): TAutoConfig;
 procedure ReserveFinalTest(const Directory, SourceName: string; FirstTime,LastTime: TDateTime; SourceHash: LongWord);
 function EvaluateStrategy(C: TStrategyCandidate; const CacheFile: string;
   const Config: TAutoConfig; ContinueWork: TContinueCalculation = nil;
-  Rows: TStrings = nil; FixedAction: Integer = -1): TStrategyMetrics;
+  Rows: TStrings = nil; FixedAction: Integer = -1;
+  FirstOrigin: Integer = 0; EndOrigin: Integer = MaxInt): TStrategyMetrics;
 
 implementation
 
@@ -265,7 +266,8 @@ begin
 end;
 
 function EvaluateStrategy(C: TStrategyCandidate; const CacheFile: string;
-  const Config: TAutoConfig; ContinueWork: TContinueCalculation; Rows: TStrings; FixedAction: Integer): TStrategyMetrics;
+  const Config: TAutoConfig; ContinueWork: TContinueCalculation; Rows: TStrings; FixedAction: Integer;
+  FirstOrigin, EndOrigin: Integer): TStrategyMetrics;
 var Reader: TStrategyCacheReader; S: TStrategySample; X: TVector;
   LastExit: array[0..2] of Integer; Eq,Stress,Peak,StressPeak: array[0..2] of Double;
   I,Fold,Action,Folds: Integer; Q,R,SR,Exposure,ExpectedR,Score,MeanNet,WorstNet,Spread: Double;
@@ -286,7 +288,9 @@ begin
     if Assigned(Rows) then begin
       Rows.Clear; Rows.Add('signal_time;entry_time;exit_time;side;tp_atr;sl_atr;expected_net_R;quality;actual_quality;entry;exit;exit_kind;ambiguous;exposure;net_return;equity;stress_equity');
     end;
+    Reader.SeekOrigin(FirstOrigin);
     while Reader.Read(S,X) do begin
+      if S.Origin+Reader.Header.Horizon>=EndOrigin then Break;
       if Assigned(ContinueWork) and not ContinueWork() then raise EAbort.Create('Vyhodnocení přerušeno');
       Q := QualityScore(C.Quality.Predict(X)); S.Inputs[0] := Q;
       Result.QualityMSE := Result.QualityMSE+Sqr(Q-S.Quality); Inc(Result.Samples);
@@ -413,6 +417,8 @@ procedure TAutoTrainer.TrainCandidate(C: TStrategyCandidate);
 var Reader: TStrategyCacheReader; S: TStrategySample; X: TVector; Y,P,D,MeanQ: Double;
   Epoch: Integer; N: Int64;
 begin
+  if C.Policy.Calibration.Enabled then
+    raise Exception.Create('Kalibrovaný model se učí v režimu časových oken / walk-forward.');
   for Epoch := 1 to FConfig.Epochs do begin
     Reader := TStrategyCacheReader.Create(FConfig.Directory+'cache'+PathDelim+'quality.rfc'); MeanQ := 0; N := 0;
     try

@@ -28,7 +28,7 @@ foreach ($file in @('NeuralMT4chart.lpr','NeuralMT4chart.lpi','NeuralMT4chart.ic
 }
 New-Item -ItemType Directory -Path (Join-Path $stage 'bin\win32-cpu'),(Join-Path $stage 'external\MQL5GPULibrary_LSTM') -Force | Out-Null
 foreach ($file in @('NeuralMT4chart.exe','MQL5GPULibrary_LSTM.dll','core_tests.exe','live_probe.exe',
-    'autotrain.exe','strategy_export.exe','strategy_report.exe')) {
+    'autotrain.exe','strategy_export.exe','strategy_report.exe','walkforward.exe')) {
     Copy-Item -LiteralPath (Join-Path $binaryRoot $file) -Destination (Join-Path $stage 'bin')
 }
 Copy-Item -LiteralPath (Join-Path $binaryRoot 'win32-cpu\NeuralMT4chart.exe') -Destination (Join-Path $stage 'bin\win32-cpu')

@@ -370,3 +370,73 @@ Nezávislý OHLC audit 2026: PASS, maximální odchylka equity 3.10e-11.
 SHA256 exportu 192 obchodů:
 dc82292d229dbe5f1074308ebf0c0b85109fff19b5a75ba37b01cffa4075410a
 Zisk modelu z května až prosince 2013 se v roce 2026 nepotvrdil.
+
+PRŮBĚŽNÉ UČENÍ A KALIBRACE / VERZE 0.12.0
+Nový samostatný režim odděluje učení kvality FT, učení průměrného R,
+kalibraci, výběr populace a následující test. MSE gradient průměrného R
+je ověřen konečnými diferencemi také mimo kvadratickou oblast původního
+Huberu. Kalibrace pracuje s nepřekrývajícími se horizonty a její rezerva
+není vydávána za garantovaný interval. Trénování či mutace zneplatní
+kalibraci; dokud se neobnoví, model neobchoduje. Export MT5 používá
+stejnou kalibraci, ořez rozsahu i rezervu při rozhodování.
+
+Lokálně prošlo 384 kontrol jádra, 773 kontrol strategií a 1286 kontrol
+časových oken na Win64 s kontrolami rozsahů/přetečení. Poslední sada
+zahrnuje obnovení dokončeného kroku. Původních 1284 kontrol časových
+oken a 773 kontrol strategií prošlo také na FPC 3.0.0 / Win32.
+Změna všech budoucích testovacích cen o 30 % nezměnila jedinou naučenou
+váhu, kalibraci, výběr vítěze ani validační fitness. Překlad exportované
+inference jako C++ potvrdil 4096 kontrol vstupů, všech 18 akcí, výstupů
+i kalibrovaného rozhodnutí; maximální odchylka výstupu 1.67e-16.
+Samostatný kalibrovaný indikátor EURAUD prošel nativním MetaEditorem:
+0 chyb, 0 varování; vytvořen EX5. GUI sestaveno pro Win64 i Win32,
+dialog kalendářních období byl otevřen a vizuálně zkontrolován v aplikaci.
+Opětovné spuštění dokončeného skutečného běhu obnovilo všech 20 kroků
+bez přetrénování a ověřilo otisky zmrazených sítí.
+
+Dokončen běh EURAUD-H1/walkforward-001: 20 čtvrtletních kroků, 4 jedinci,
+4 generace a 2 úplné průchody každou sítí na generaci. Každý krok má
+18 měsíců učení kvality, 18 měsíců učení TP/SL, 3 měsíce kalibrace,
+3 měsíce výběru a následující 3 měsíce testu. Nová populace od začátku
+v každém kroku. Žádné parametry se neměnily podle výsledků těchto testů.
+FT 512 svíček / 12 harmonických / poločas 192, NN okno 8, horizont 48,
+riziko 0.5 %, expozice nejvýše 1x, bariéry násobené 4, náklady 2/5 bp.
+
+Zdroj: 80332 skutečných exportovaných svíček EURAUD H1 od 2014-01-01
+23:00 do 2026-12-07 10:00. Poslední svíčka vynechána. Zdroj SHA256:
+003c7fbe0aa05feb2280e2a8c7f5650d034537fa3153785d21621d140496f6ef
+Hodnocené období: 2022-01-03 01:00 až 2026-12-07 09:00, poslední krok
+je pouze část čtvrtletí. Cache zahrnuje i historii před prvními učebními
+okny; tato starší historie se nevydává za přímo naučené vzorky.
+
+Souhrn VŠECH kroků, výnos při 2 bp / při 5 bp:
+  NN s kalibrací:       211 obchodů,  +2.342549 % /  -3.602611 %;
+  stejné NN bez ní:     887 obchodů, -15.838634 % / -32.841054 %;
+  pevná FT TP2/SL1:     800 obchodů, -20.538678 % / -35.070266 %.
+Kalibrovaná varianta má propad uzavřené equity 7.331495 %, při zvýšených
+nákladech 11.061478 %. Způsobilá předchozí validace vznikla v 7 z 20 kroků;
+výzkumný souhrn zachovává i ostatní vítěze. V roce 2026 kalibrovaná
+varianta neprovedla žádný obchod, takže její 0 % není zisková predikce.
+
+Ze všech 29677 okamžiků vybraných akcí, včetně neuskutečněných obchodů:
+  syrová NN MSE 1.121801; kalibrovaná MSE 1.075496;
+  konstantní dřívější kalibrační průměr MSE 1.065248;
+  kalibrovaný skill proti tomuto průměru -0.961996 %;
+  skill NN kvality FT proti dřívějšímu průměru +0.253288 %.
+Průměr odhadu R klesl z +0.164269 na -0.008476, skutečný průměr byl
+-0.060087. Kalibrace omezuje nadhodnocení, ale výnosová síť zde nepřekonala
+jednoduchý konstantní odhad. Cíle v testu se překrývají, nejde o 29677
+nezávislých pozorování pro statistickou významnost.
+
+Nezávislý OHLC audit všech tří variant: PASS. Největší rozdíl složené
+equity je 5.37e-11. Kalibrované obchody SHA256:
+463dfdcca6805639b8667f6a87877e3ae8636c3bda349f1f35cb9deffe6f196d
+Předem uložený research-plan.json obsahuje otisky dat, konfigurace,
+výpočetního EXE a původního registru holdouts.ini. Registr se nezměnil.
+Váhy se zmrazily před každým testem. Obnovení běhu je nevybírá znovu.
+
+Jde o historický vývojový výzkum. Zejména rok 2026 byl prohlížen před
+návrhem této změny a není novým nezávislým závěrečným testem. Náklady
+jsou pevný model, propad se měří při uzavření; nebyl proveden nový
+test reálných ticků, spreadu, skluzu a swapu. Výsledek neprokazuje
+spolehlivě ziskovou strategii ani správnost jednotlivých předpovědí.

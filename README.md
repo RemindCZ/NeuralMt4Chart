@@ -30,12 +30,17 @@ Původní projekt NeuralMt4Chart a jeho koncepce jsou dílem Tomáše Běláka /
 - Samostatná historie FT v počtu svíček nebo násobku okna NN, váhování a počet harmonických; zvětšený detail křivky a skóre 0–100.
 - Autonomní laboratoř FT / NN kvalita / neuronový výběr TP/SL, celé učební průchody, genetika a obnovitelné checkpointy.
 - Tři validační úseky, zátěž nákladů, kontrola propadu, jednorázový závěrečný test a pokračování šampióna na dalších datech.
+- Průběžné časové učení: samostatná období pro kvalitu FT, TP/SL, kalibraci, výběr a následující test; nová genetická populace při každém posunu.
 
 ## Autonomní strategie
 
 **Experiment → Autonomní strategie / NN TP-SL** otevře nastavení dlouhého běhu. FT tvoří cenovou dráhu, první síť hodnotí její kvalitu a druhá vybírá mezi 18 variantami TP/SL nebo žádnou pozicí. V každé generaci se kombinují úplné učební průchody a genetika. Výběr používá tři časové úseky validace při zvýšených nákladech. Závěrečný test se otevírá samostatně až po uzamčení hledání.
 
 Šampión obsahuje dvě sítě, jejich momentum a časový původ dat. Lze z něj pokračovat na dalších datech nebo exportovat samostatný MT5 indikátor s cenovou křivkou, kvalitou, očekávaným R a TP/SL. Konzole `autotrain.exe` pracuje i bez GUI. Podrobný postup, metodika, větší datové sady a příkazy jsou v [AUTONOMOUS.txt](docs/AUTONOMOUS.txt).
+
+Volba **Průběžná časová okna → Nastavit okna…** zapíná opakované učení pouze z předchozích kalendářních období. Síť TP/SL používá MSE pro odhad průměrného čistého R; samostatná kalibrace opravuje jeho nadhodnocení a přidává rezervu nejistoty. Model může vynechat všechny obchody. Konzole `walkforward.exe` přijímá stejnou uloženou konfiguraci. Export MT5 zachovává kalibraci i rozhodovací práh.
+
+Dokončený vývojový běh EURAUD H1 má 20 následujících testovacích období v letech 2022–2026. Kalibrovaná varianta dosáhla +2,34 % při nákladech 2 bp, ale −3,60 % při 5 bp. V roce 2026 neprovedla žádný obchod. Přesností výnosu nepřekonala konstantní průměr z dřívějšího kalibračního období. Výsledek proto nedokládá spolehlivě ziskovou predikci. Podrobnosti a srovnávací varianty zachovává [protokol ověření](docs/VALIDATION.txt).
 
 ## Fourierova křivka a hodnocení NN
 

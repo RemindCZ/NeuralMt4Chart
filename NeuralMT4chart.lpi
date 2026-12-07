@@ -12,7 +12,7 @@
     </General>
     <BuildModes Count="1"><Item1 Name="Default" Default="True"/></BuildModes>
     <RequiredPackages Count="1"><Item1><PackageName Value="LCL"/></Item1></RequiredPackages>
-    <Units Count="23">
+    <Units Count="25">
       <Unit0><Filename Value="NeuralMT4chart.lpr"/><IsPartOfProject Value="True"/></Unit0>
       <Unit1><Filename Value="src/rf_main.pas"/><IsPartOfProject Value="True"/><ComponentName Value="Workbench"/><HasResources Value="True"/><ResourceBaseClass Value="Form"/></Unit1>
       <Unit2><Filename Value="src/rf_types.pas"/><IsPartOfProject Value="True"/></Unit2>
@@ -36,6 +36,8 @@
       <Unit20><Filename Value="src/rf_strategy_cache.pas"/><IsPartOfProject Value="True"/></Unit20>
       <Unit21><Filename Value="src/rf_autopilot.pas"/><IsPartOfProject Value="True"/></Unit21>
       <Unit22><Filename Value="src/rf_auto_ui.pas"/><IsPartOfProject Value="True"/></Unit22>
+      <Unit23><Filename Value="src/rf_calibration.pas"/><IsPartOfProject Value="True"/></Unit23>
+      <Unit24><Filename Value="src/rf_walkforward.pas"/><IsPartOfProject Value="True"/></Unit24>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
