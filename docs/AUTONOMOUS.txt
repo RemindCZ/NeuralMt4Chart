@@ -1,0 +1,131 @@
+NEURALMT4CHART / AUTONOMNÍ FT A NEURONOVÁ STRATEGIE
+Tomáš Bělák / REMIND.CZ
+
+SPUŠTĚNÍ
+Experiment -> Autonomní strategie / NN TP-SL otevře samostatnou laboratoř.
+Vyber CSV a nový adresář běhu. Spustit / obnovit pokračuje z poslední celé
+generace. Pauza zachová aktuální výpočet v paměti. Stop požádá všechna vlákna
+o ukončení; po restartu se opakuje pouze nedokončená generace. Zavření okna
+laboratoře jej skryje. Ukončení celé aplikace ukončí i její trénink.
+
+Trénink může běžet samostatně bez GUI:
+  bin\autotrain.exe --new autotrain.ini data.csv runs\experiment-001
+  bin\autotrain.exe autotrain.ini
+Konfiguraci před spuštěním uprav v laboratoři nebo textovém editoru.
+Pro zastavení konzolového běhu vytvoř soubor stop.request v adresáři běhu.
+Pro pokračování tento soubor odstraň a spusť stejnou konfiguraci.
+GUI může načíst konfiguraci a model rovnou z příkazového řádku:
+  bin\NeuralMT4chart.exe --strategy-config=autotrain.ini --strategy=runs\experiment\generation-00012\candidate-00042
+
+CO SE UČÍ
+FT odhaduje celou cenovou křivku z vlastní historie. První síť BPN, RNN nebo
+GRU odhaduje kvalitu FT; její skóre nemění tvar cenové křivky. Druhá síť má
+24 kauzálních vstupů a 18 výstupů. Odhaduje čistý výsledek v násobcích rizika
+R pro kombinace TP/SL a pro směr podle FT i proti němu. Může zvolit žádnou
+pozici. Odhad R není pravděpodobnost výhry ani interval spolehlivosti.
+
+Základní TP jsou 1, 2, 3 ATR; SL 0,75, 1, 1,5 ATR. Násobek TP/SL násobí
+obě sady. Například 3 znamená TP 3/6/9 ATR a SL 2,25/3/4,5 ATR. Tím lze
+zvolit širší cenové vzdálenosti při vyšších nákladech. ATR pochází výhradně
+ze 14 známých svíček. Násobek je součástí kontraktu dat a exportu modelu.
+
+Každá generace kombinuje celé gradientní průchody s genetikou. Genetika
+mění váhy, šířku sítí, rychlost učení druhé sítě, prahy a povolené akce.
+Přeživší a kompatibilní potomci pokračují z naučených vah. Uložené
+checkpointy obsahují také momentum. Riziko a náklady genetika neupravuje.
+Automatická populace zde používá CPU; ruční laboratoř nadále podporuje
+vlastní vícevrstvé sítě a GPU LSTM.
+
+ČASOVÉ ODDĚLENÍ
+Poslední řádek CSV se preventivně vynechá jako případně neuzavřená svíčka.
+Ze zbývající historie slouží prvních 40 % pro kvalitu FT, dalších 20 % pro
+učení TP/SL, dalších 20 % pro validaci a posledních 20 % pro závěrečný test.
+Validace má tři po sobě jdoucí úseky. Cíle učení ani obchody nesmějí
+přesáhnout hranice oddílů či validačních úseků. Vstupy používají pouze data
+do času signálu. Síť kvality neviděla cíle z oddílu, kde se učí TP/SL.
+
+Validační způsobilost vyžaduje kladný výsledek při zvýšených nákladech
+v každém ze tří úseků, minimální počet obchodů v každém úseku a omezený
+celkový propad. Fitness zahrnuje nejhorší úsek, průměr, rozdíly mezi úseky
+a propad. Více hledání na stejné validaci zvyšuje riziko přeoptimalizace.
+Propad se měří z equity po uzavřených obchodech; nejde o tickový průběh
+otevřených pozic. Stejná definice platí pro nastavený limit DD.
+
+ZÁVĚREČNÝ TEST
+Hledání samo test neotevírá. Po dokončení všech porovnávaných běhů vyber
+jediného šampióna podle validace, potom zvol Uzamknout hledání / závěrečný
+test. Konzolová alternativa:
+  bin\autotrain.exe --finalize autotrain.ini
+Tento příkaz už netrénuje. Otevření testu zapíše před vyhodnocením a běh
+potom nepovolí vrátit do hledání. Společný holdouts.ini v nadřazeném
+adresáři běhů brání opětovnému použití překrývajících se testovacích dat
+stejného trhu a periody v sousedních experimentech. Uchovávej proto běhy
+jednoho trhu společně a zachovej tento registr i po přesunu projektu.
+
+Holdout-trades.csv a sekce FinalTest v state.ini obsahují skutečný výsledek.
+Způsobilá validace neznamená úspěšný test. Záporný test se uchovává a model
+se podle něj nepřelaďuje. Pro další nezávislé ověření jsou třeba další
+nepoužitá data. Jde o historické vyhodnocení, nikoli příslib budoucího zisku.
+
+VÝPOČET OBCHODŮ
+Vstup je na open následující svíčky. Obchody se nepřekrývají. Při dotyku
+TP i SL v jedné OHLC svíčce se konzervativně použije SL. Gap přes stop
+se plní za horší open, příznivý gap přes TP pouze za cenu TP. Zbylá pozice
+se uzavře na konci horizontu. Od každého výsledku se odečtou nastavené
+round-trip náklady v bp. Nejde o simulaci skutečné knihy objednávek.
+
+Riziko je zlomek kapitálu při plánovaném SL, maximálně však expozice 1x.
+Gap může plánované riziko překročit. Náklady a zátěž stanov před výběrem;
+výchozí hodnoty nejsou odhadem aktuálního brokerského spreadu či swapu.
+Pro další kontrolu slouží nezávislý přepočet z původního OHLC:
+  python tools\audit_strategy.py data.csv holdout-trades.csv audit.json 2 5 0.005 12
+Čísla jsou běžné náklady, zátěž, riziko a horizont z konkrétního běhu.
+Zkontroluje vstupy, bariéry, gapy, náklady, expozici, překryvy a equity.
+
+DALŠÍ DATA A DLOUHÉ BĚHY
+Pole Pokračovat ze šampióna načte candidate.ini. Nový běh převezme váhy
+a momentum a vytvoří jejich genetické varianty. Musí zachovat trh, periodu,
+okno, horizont, FT a násobek bariér. Učení nové politiky TP/SL musí začínat
+až po celém datovém období původního šampióna. Tato konzervativní hranice
+zahrnuje i jeho rezervovaný test. Starší checkpoint bez časové provenience
+není pro tento režim přijat. Výsledky staršího běhu se nepřepisují.
+
+FT příznaky a 18 alternativních výsledků se jednou připraví na disk.
+Pracovní vlákna čtou cache postupně; všechny vstupní matice nezůstávají
+v RAM. Cache FT má během přípravy omezenou velikost. Samotné OHLC svíčky
+jsou stále v RAM; pro velké soubory použij Win64. Rozsah dat, krok oken,
+počty generací a průchodů jsou skutečné parametry, žádná skrytá náhrada
+malým náhodným vzorkem. Stav chrání exkluzivní zámek a atomické zápisy.
+
+tools/research.py spouští předem stanovený seznam konfigurací, obnovuje
+přerušené běhy a seřadí výsledky podle validace. Ukládá otisky konfigurací
+i vítězných vah. Nikdy automaticky neotevře závěrečný test. Příklad JSON:
+  {"configs":["experiment-a.ini","experiment-b.ini"],"output":"campaign"}
+  python tools\research.py plan.json --trainer bin\autotrain.exe --reporter bin\strategy_report.exe --jobs 3
+Volba jobs určuje počet současných nezávislých konfigurací. Každá používá
+svůj adresář a vlastní pracovní vlákna; celkovou zátěž zvol podle počtu CPU.
+
+MT5 A ŽIVÝ NÁHLED
+Načti candidate.ini, zvol Náhled posledních dat a kartu FT / kvalita / TP-SL.
+Při otevřeném okně se aktualizuje také návrh pro odpovídající živý trh
+hlavní aplikace. Text odděluje kvalitu FT, očekávané R a zvolený poměr TP/SL.
+Graf kreslí úrovně TP/SL a při živém přísunu obnovuje vlastní cenový výřez.
+Tlačítko Tréninkové parametry skryje nastavení a zvětší prostor pro křivku.
+V malém grafu se automaticky vynechá matice příznaků, nikoli cenová dráha.
+TP/SL v náhledu jsou vztažené k poslední známé ceně; skutečný další open
+může být jiný. Vstup na neuzavřené svíčce se musí odlišit od backtestu.
+
+Export MT5 / TP-SL vytvoří samostatný .mq5 bez DLL. Otevři jej v MetaEditoru
+a přelož F7. Obsahuje FT, obě sítě, všechny váhy a nastavení. Samostatně:
+  bin\strategy_export.exe runs\experiment\generation-00012\candidate-00042 NeuralStrategy.mq5
+Indikátor má kromě ceny, MA a kvality také datové buffery očekávaného R,
+TP, SL a směru. Zobrazuje vodorovné úrovně TP/SL a budoucí FT křivku.
+Výchozí IncludeCurrentBar=false odpovídá signálu z uzavřené svíčky;
+zapnutí umožní tickový náhled vznikající svíčky. Neukládá ani neodesílá
+žádné obchodní příkazy. Historické body jsou přepočet zmrazeným modelem.
+
+SESTAVENÍ
+  .\build-autopilot.ps1 -LazarusRoot C:\lazarus -Tests -DebugBuild
+Sestaví autonomní konzoli, exportér a výpis validace. GUI sestavuje build.ps1.
+Testy kontrolují analytické gradienty, hranice dat, bariéry, obnovu populace,
+navazující trénink, oddělení testu a přesnost přenosu do MQL5.

@@ -31,6 +31,12 @@ jobs:
           ./build.ps1 -LazarusRoot $lazarusRoot -Tests -DebugBuild 2>&1 | Tee-Object -FilePath cpu-build.log
       - name: Verify exported MT5 inference against Pascal
         run: python tests/mt5_parity.py bin/test-data build/mt5-parity
+      - name: Compile autonomous trainer and verify strategy contracts
+        run: |
+          $lazarusRoot = Split-Path -Parent (Get-Command lazbuild).Source
+          ./build-autopilot.ps1 -LazarusRoot $lazarusRoot -OutputFolder bin/autopilot -Tests -DebugBuild 2>&1 | Tee-Object -FilePath strategy-build.log
+          $fixtures = Get-ChildItem bin/autopilot -Directory -Filter 'strategy-test-*' | Sort-Object Name -Descending | Select-Object -First 1
+          python tests/mt5_parity.py $fixtures.FullName build/mt5-policy-parity
       - name: Preserve build results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -38,5 +44,7 @@ jobs:
           name: windows-cpu-lazarus-3.0
           path: |
             cpu-build.log
+            strategy-build.log
             bin/*.exe
+            bin/autopilot/*.exe
           retention-days: 7

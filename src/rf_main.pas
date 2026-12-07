@@ -7,7 +7,7 @@ interface
 uses Classes, SysUtils, Math, IniFiles, Forms, Controls, Graphics, Dialogs,
   StdCtrls, ExtCtrls, ComCtrls, Grids, Spin, Menus, LCLType, rf_types, rf_data,
   rf_network, rf_population, rf_analysis, rf_charts, rf_stream, rf_focus,
-  rf_topology_view, rf_topology_editor, rf_preferences, rf_ui, rf_projection, rf_mt5, rf_fourier;
+  rf_topology_view, rf_topology_editor, rf_preferences, rf_ui, rf_projection, rf_mt5, rf_fourier, rf_auto_ui;
 
 type
   TWorkbench = class(TForm)
@@ -50,7 +50,8 @@ type
     FLiveData: TMarketData;
     FForecast: TForecastChart;
     FDetail: TPredictionDetail;
-    FOpenDetailPending: Boolean;
+    FStrategyDesk: TStrategyDesk;
+    FOpenDetailPending, FOpenStrategyPending: Boolean;
     FModelRevision: Integer;
     FSeek: TTrackBar;
     FWindowView, FCurrentBar: TCheckBox;
@@ -76,6 +77,7 @@ type
     procedure OpenPredictionDetail(Sender: TObject);
     procedure OpenTopology(Sender: TObject);
     procedure OpenFourier(Sender: TObject);
+    procedure OpenStrategy(Sender: TObject);
     procedure ChampionTopologyCopied(Sender: TObject);
     procedure ForecastChanged(Sender: TObject);
     procedure ConnectLive(Sender: TObject);
@@ -216,6 +218,7 @@ begin
   FTimer.Enabled := True;
   FOpenDetailPending := FindCmdLineSwitch('prediction-window') or FindCmdLineSwitch('-prediction-window');
   if FOpenDetailPending then FPages.ActivePage := FLiveTab;
+  FOpenStrategyPending := (CommandValue('strategy-config')<>'') or (CommandValue('strategy')<>'');
   Log('NN-Remind připraven. BPN / RNN / GRU v Pascalu; LSTM přes RemindCZ CUDA DLL.');
 end;
 
@@ -228,6 +231,7 @@ begin
   if Assigned(FForecast) then FForecast.Market := nil;
   if Assigned(FTrainingChart) then FTrainingChart.Market := nil;
   FreeAndNil(FDetail);
+  FreeAndNil(FStrategyDesk);
   FRun.Free; FModel.Free; FData.Free; FLiveData.Free; FBridge.Free; FRows.Free;
   inherited Destroy;
 end;
@@ -256,6 +260,7 @@ begin
   MenuItem('Uložit síť…', @SaveModel); MenuItem('Načíst síť…', @LoadModel); MenuItem('Konec', @ExitApp);
   Root := TMenuItem.Create(Self); Root.Caption := '&Experiment'; MenuBar.Items.Add(Root);
   MenuItem('Dotrénovat aktuálního šampióna…', @RefineModel);
+  MenuItem('Autonomní strategie / NN TP-SL…', @OpenStrategy);
   MenuItem('Spustit populaci', @StartRun); MenuItem('Pozastavit / pokračovat', @PauseRun);
   MenuItem('Zastavit', @StopRun); MenuItem('Vyhodnotit testovací období', @TestModel);
   Root := TMenuItem.Create(Self); Root.Caption := '&Zobrazení'; MenuBar.Items.Add(Root);
@@ -479,6 +484,13 @@ begin
   Result.Family := FFamily.ItemIndex; Result.InputMode := TInputMode(FInputStyle.ItemIndex);
   Result.Fourier := FFourierConfig;
   FTopologyEditor.WriteConfig(Result);
+end;
+
+procedure TWorkbench.OpenStrategy(Sender: TObject);
+begin
+  if not Assigned(FStrategyDesk) then FStrategyDesk := TStrategyDesk.Create(Self);
+  if Assigned(FData) then FStrategyDesk.SetSource(FData.Source);
+  FStrategyDesk.Show; FStrategyDesk.BringToFront;
 end;
 
 procedure TWorkbench.OpenFourier(Sender: TObject);
@@ -816,6 +828,7 @@ begin
   if FLiveEnabled then FSeek.Position := Last;
   FSeek.Enabled := not FLiveEnabled;
   Origin := Min(Last, FSeek.Position); FUpdatingSeek := False;
+  if Assigned(FStrategyDesk) then FStrategyDesk.Observe(D,Origin);
   FForecast.CursorIndex := Origin; FForecast.ShowWindow := FWindowView.Checked;
   if FLiveEnabled then SourceText := FBridge.Quote.Status else if FReplay then SourceText := 'REPLAY / HISTORIE' else SourceText := 'HISTORIE / RUČNÍ POSUV';
   if FLiveEnabled and not Assigned(FLiveData) then SourceText := 'ČEKÁM NA MT5 / ZOBRAZENA LOKÁLNÍ HISTORIE';
@@ -1048,6 +1061,11 @@ var M: TNeuralNet; OutFile: string;
 begin
   if FClosing then Exit;
   if FOpenDetailPending then begin FOpenDetailPending := False; OpenPredictionDetail(nil); end;
+  if FOpenStrategyPending then begin
+    FOpenStrategyPending := False; OpenStrategy(nil);
+    if CommandValue('strategy-config')<>'' then FStrategyDesk.OpenConfiguration(CommandValue('strategy-config'));
+    if CommandValue('strategy')<>'' then FStrategyDesk.OpenCandidate(CommandValue('strategy'));
+  end;
   if Assigned(FDetail) then FDetail.RefreshClock;
   if FSmoke and FLiveEnabled then FBridge.RequestHistoryReload;
   PollLive;

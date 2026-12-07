@@ -21,11 +21,14 @@ type
     FFourierLock: TCriticalSection;
     FFourierKey: string;
     FFourierCache: array of TFourierFit;
+    FFourierIndices: array of Integer;
+    FFourierLimit: Integer;
     procedure CheckAndPrepare;
   public
     constructor Create;
     destructor Destroy; override;
     procedure InvalidateFourier;
+    procedure LimitFourierCache(Entries: Integer);
     function FourierAt(Index, Horizon: Integer; const Config: TFourierConfig): TFourierFit;
     function FourierQuality(Index, Horizon: Integer; const Fit: TFourierFit; ToleranceATR: Double): Double;
     procedure SampleFourier(Index, WindowSize, Horizon: Integer; const Config: TFourierConfig; out X: TVector; out Y: Double);
@@ -63,11 +66,17 @@ begin FFourierCache := nil; FFourierLock.Free; inherited Destroy; end;
 procedure TMarketData.InvalidateFourier;
 begin
   FFourierLock.Acquire;
-  try FFourierCache := nil; FFourierKey := ''; finally FFourierLock.Release; end;
+  try FFourierCache := nil; FFourierIndices := nil; FFourierKey := ''; finally FFourierLock.Release; end;
+end;
+
+procedure TMarketData.LimitFourierCache(Entries: Integer);
+begin
+  if Entries<0 then raise Exception.Create('Invalid Fourier cache limit');
+  InvalidateFourier; FFourierLimit := Entries;
 end;
 
 function TMarketData.FourierAt(Index, Horizon: Integer; const Config: TFourierConfig): TFourierFit;
-var Key: string; Values: TVector; I, J: Integer; ATR, Prev, TR: Double;
+var Key: string; Values: TVector; I, J, Slot, Slots: Integer; ATR, Prev, TR: Double;
 begin
   ValidateFourier(Config);
   if (Index < Config.HistoryBars-1) or (Index > High(Bars)) then
@@ -75,10 +84,15 @@ begin
   Key := FourierKey(Config,Horizon);
   FFourierLock.Acquire;
   try
-    if Key <> FFourierKey then begin FFourierCache := nil; FFourierKey := Key; end;
-    if Length(FFourierCache) <> Length(Bars) then SetLength(FFourierCache,Length(Bars));
+    if Key <> FFourierKey then begin FFourierCache := nil; FFourierIndices := nil; FFourierKey := Key; end;
+    Slots := Length(Bars); if FFourierLimit>0 then Slots := Min(Slots,FFourierLimit);
+    if Length(FFourierCache) <> Slots then begin
+      SetLength(FFourierCache,Slots); SetLength(FFourierIndices,Slots);
+      for I := 0 to Slots-1 do FFourierIndices[I] := -1;
+    end;
+    Slot := Index mod Slots;
     { Posledni svicka se muze menit s kazdym tickem. Ta do trvale cache nepatri. }
-    if not FFourierCache[Index].Ready or (Index = High(Bars)) then begin
+    if (FFourierIndices[Slot]<>Index) or not FFourierCache[Slot].Ready or (Index = High(Bars)) then begin
       SetLength(Values,Config.HistoryBars); ATR := 0;
       for I := 0 to Config.HistoryBars-1 do begin
         J := Index-I; Values[I] := (Bars[J].Open+Bars[J].High+Bars[J].Low+Bars[J].Close)/4;
@@ -89,9 +103,10 @@ begin
         end;
       end;
       ATR := Max(ATR,Max(1e-12,Abs(Values[0])*1e-8));
-      FFourierCache[Index] := FitFourier(Values,ATR,Horizon,Config);
+      FFourierCache[Slot] := FitFourier(Values,ATR,Horizon,Config);
+      FFourierIndices[Slot] := Index;
     end;
-    Result := FFourierCache[Index];
+    Result := FFourierCache[Slot];
   finally FFourierLock.Release; end;
 end;
 

@@ -260,3 +260,81 @@ GUI --smoke --fourier-smoke --prediction-window dokončil populaci,
 Při ruční kontrole je oddělené skóre NN, zvětšená FT křivka s vlastní cenovou
 osou a všech 16 vstupních řad. Změna vznikající svíčky je pokryta regresním
 testem bez ručního rušení cache. Brokerový živý účet nebyl při této zkoušce použit.
+
+OVĚŘENÍ AUTONOMNÍ STRATEGIE 0.11.0
+Win64 FPC 3.2.2 i Win32 FPC 3.0.0: 773 kontrol strategie s kontrolami
+rozsahů a přetečení. Numerické gradienty policy, kauzální příznaky,
+18 kombinací TP/SL, násobky bariér, gapy, nejednoznačné OHLC svíčky,
+náklady, expozice, časové dělení a purge všech validačních hranic.
+Kontrolována deterministická obnova generace, pokračování ze šampióna
+na nových datech a registr bránící opakování překrývajícího se testu.
+Soubor stop.request se kontroluje nejvýše čtyřikrát za sekundu společně
+pro všechna vlákna. Test ověřuje zachycení i trvalé zapamatování zastavení.
+Regresní původní sada: 384 CPU kontrol a 486 kontrol s GPU DLL.
+
+Exportované MQL/C++ jádro strategie: 4096 kontrol. Vstupy se znovu
+počítají ze surových OHLC, času a objemu; porovnává se všech 24 příznaků,
+18 výstupů, vybraná akce, prahy a různé násobky TP/SL.
+Největší rozdíl inference ve zkoušce: 1.66534e-16.
+Nativní MetaEditor: fixture i skutečný šampión EURAUD, 0 chyb, 0 varování.
+Kompilace nepotvrzuje obchodní výkonnost daného modelu.
+
+GUI Win64: načtení konfigurace a uložených sítí, UTF-8 cesta s diakritikou,
+FT cenová dráha, vstupní okno a oddělené úrovně TP/SL. Malé okno nyní
+vynechá matici vstupů, aby zůstal viditelný cenový graf. Živý náhled drží
+vlastní výřez dat; neponechává ukazatel na měnitelný zdroj hlavního okna.
+
+PRVNÍ DVA UZAMČENÉ TESTY EURAUD
+Náklady 2 bp, zátěž 5 bp za round-trip, riziko 0.5 %, expozice nejvýše 1x.
+1. Zdroj 2025-01-02 až 2026-12-07, 9848 řádků; poslední vynechán.
+   Kandidát 189, FT 256/8, horizont 12, 36 validačních obchodů.
+   Validace +3.033127 %, zátěž +1.927103 %.
+   Test 39 obchodů: -1.272194 %, zátěž -2.421125 %, zátěžový DD 2.795097 %.
+   V dodaném CSV je mezera 3073 hodin mezi 2026-07-31 23:00 a
+   2026-12-07 00:00. Výsledek proto zahrnuje i omezení tohoto zdroje.
+2. Zdroj MT5 2014-01-01 až 2024-12-31, 68322 řádků; poslední vynechán.
+   Předem určeny tři konfigurace, jediný vítěz vybrán podle validace.
+   Kandidát 45, FT 256/8, horizont 24, násobek bariér 3.
+   Validace 405 obchodů: +16.092220 %, zátěž +3.903757 %.
+   Test 411 obchodů: -1.585993 %, zátěž -12.415089 %,
+   zátěžový DD 14.417623 %. Při jednom obchodu zasáhla svíčka obě bariéry;
+   použit SL. Testovací období začíná v říjnu 2022 a končí v prosinci 2024.
+
+Oba testy byly otevřeny až po uložení otisků vítěze a oba neprošly.
+Nezávislý Python audit z původních OHLC potvrdil vstupy na příštím open,
+výstupy, poplatky, expozici a každou hodnotu equity (chyba pod 1e-7).
+Tato období nejsou znovu používána jako nezávislý test. Hledání více
+variant zvyšuje riziko přeoptimalizace; samotný kladný historický výsledek
+by nebyl důkazem budoucí ziskovosti.
+
+TŘETÍ UZAMČENÝ TEST EURAUD / HISTORICKY KLADNÝ VÝSLEDEK
+Nový zdroj MT5: 18588 svíček od 2011-01-03 do 2013-12-31.
+SHA256: 2135f329bc1609b669d25d487bcbec7cee851228817c77832b1a840121a9b3f4
+Před testem určeno devět konfigurací historie / horizontu / šířky bariér.
+Všechny dokončeny, vybrán jediný šampión podle validační fitness.
+Kandidát 31, generace 4: FT 512 svíček, 12 harmonických, poločas 192,
+NN okno 8, horizont 48, násobek bariér 4. Čtyři úplné průchody kvality
+a čtyři průchody TP/SL v rodové linii; 42180 učebních oken celkem.
+
+Validace: 119 obchodů, +9.222446 %, zátěž +6.063354 %, DD 2.423898 %.
+Všechny tři validační úseky byly kladné i při zátěži.
+Závěrečný test: 2013-05-24 až 2013-12-31, 3670 způsobilých okamžiků,
+121 obchodů, 61 ziskových, žádná svíčka s oběma zasaženými bariérami.
+Náklady 2 bp: +6.111463 %, propad při uzavření obchodů 3.849387 %.
+Zátěž 5 bp: +3.518007 %, propad při uzavření obchodů 4.261876 %.
+Pevná FT strategie TP2/SL1 při stejném násobku bariér: +0.178826 %,
+zátěž -1.718780 %. Jde o předem určenou srovnávací variantu.
+
+Audit z původních OHLC: PASS, největší rozdíl equity 1.28e-11.
+SHA256 testovacích obchodů:
+03c8347835dd28e6e35eb7cd4fea71b85d70260d0e09f4942feeddabf8373d84
+Otisky vítěze byly uloženy před otevřením testu. Nativní MetaEditor
+zkompiloval jeho samostatný indikátor: 0 chyb, 0 varování.
+
+Je to historický výsledek třetího navazujícího výzkumu. Dva předchozí
+neúspěšné testy nejsou vymazány. Výsledek nepotvrzuje ziskovost na
+současných kotacích ani všechny dřívější režimy trhu. Uváděný propad
+se počítá z equity po uzavřených obchodech, nikoli z každého ticku.
+Náklady jsou pevné modelové hodnoty; skutečný spread, skluz a swap
+mohou být jiné. Navazující učení zachovává tento checkpoint zvlášť
+a znovu neotevírá dříve použité závěrečné úseky.

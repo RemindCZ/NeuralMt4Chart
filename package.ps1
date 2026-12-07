@@ -11,16 +11,24 @@ if (-not $stage.StartsWith(([IO.Path]::GetFullPath($PSScriptRoot) + '\'), [Strin
 }
 if (Test-Path -LiteralPath $stage) { throw 'Package directory already exists; choose a fresh -Destination.' }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
-foreach ($dir in @('src','tests','docs','mt5','data','.github')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $dir) -Destination (Join-Path $stage $dir) -Recurse
+foreach ($dir in @('src','tests','tools','docs','mt5','data','.github')) {
+    $sourceRoot = Join-Path $PSScriptRoot $dir
+    foreach ($sourceFile in (Get-ChildItem -LiteralPath $sourceRoot -Recurse -File)) {
+        $relative = $sourceFile.FullName.Substring($sourceRoot.Length + 1)
+        if ($relative -match '(^|[\\/])__pycache__([\\/]|$)' -or $relative -match '\.pyc$') { continue }
+        $destinationFile = Join-Path (Join-Path $stage $dir) $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destinationFile) -Force | Out-Null
+        Copy-Item -LiteralPath $sourceFile.FullName -Destination $destinationFile
+    }
 }
 foreach ($file in @('NeuralMT4chart.lpr','NeuralMT4chart.lpi','NeuralMT4chart.ico','app.rc','app.res','app.manifest',
-    'build.ps1','build-lstm.ps1','package.ps1','update-mt5-templates.ps1','THIRD_PARTY.txt','NN-Remind-LIVE.cmd',
+    'build.ps1','build-lstm.ps1','build-autopilot.ps1','package.ps1','update-mt5-templates.ps1','THIRD_PARTY.txt','NN-Remind-LIVE.cmd',
     'README.md','AUTHORS.txt','.gitignore','.gitattributes')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $stage
 }
 New-Item -ItemType Directory -Path (Join-Path $stage 'bin\win32-cpu'),(Join-Path $stage 'external\MQL5GPULibrary_LSTM') -Force | Out-Null
-foreach ($file in @('NeuralMT4chart.exe','MQL5GPULibrary_LSTM.dll','core_tests.exe','live_probe.exe')) {
+foreach ($file in @('NeuralMT4chart.exe','MQL5GPULibrary_LSTM.dll','core_tests.exe','live_probe.exe',
+    'autotrain.exe','strategy_export.exe','strategy_report.exe')) {
     Copy-Item -LiteralPath (Join-Path $binaryRoot $file) -Destination (Join-Path $stage 'bin')
 }
 Copy-Item -LiteralPath (Join-Path $binaryRoot 'win32-cpu\NeuralMT4chart.exe') -Destination (Join-Path $stage 'bin\win32-cpu')

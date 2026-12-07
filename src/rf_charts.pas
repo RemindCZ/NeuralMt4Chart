@@ -26,6 +26,8 @@ type
     ShowWindow, HasForecast: Boolean;
     ForecastPrice, TargetPrice: Double;
     HasTarget: Boolean;
+    HasRiskLevels: Boolean;
+    TakeProfitPrice, StopLossPrice: Double;
     InputMode: TInputMode;
     Historical, Inputs: TVector;
     Average, FutureCurve: TVector;
@@ -81,6 +83,8 @@ begin
   if Count = 0 then Exit;
   Features := InputFeatures(InputMode); HeatHeight := 0;
   if ShowWindow and (Length(Inputs) = WindowLength * Features) then HeatHeight := UI(Self,46 + Features * 12);
+  { Matice neni tak dulezita, aby kvuli ni zmizela cela burza. }
+  if Height - HeatHeight < UI(Self,280) then HeatHeight := 0;
   R := Rect(UI(Self,90), UI(Self,72), Width - UI(Self,36), Height - UI(Self,70) - HeatHeight);
   if (R.Right <= R.Left) or (R.Bottom <= R.Top) then Exit;
   PaintCursor := Max(0, Min(Count - 1, CursorIndex));
@@ -98,6 +102,10 @@ begin
   end;
   if HasTarget then begin Lo := Min(Lo, TargetPrice); Hi := Max(Hi, TargetPrice); end;
   if HasForecast then begin Lo := Min(Lo, ForecastPrice); Hi := Max(Hi, ForecastPrice); end;
+  if HasRiskLevels then begin
+    Lo := Min(Lo,Min(TakeProfitPrice,StopLossPrice));
+    Hi := Max(Hi,Max(TakeProfitPrice,StopLossPrice));
+  end;
   for I := A to Min(PaintCursor, High(Average)) do if Average[I] > 0 then begin Lo := Min(Lo, Average[I]); Hi := Max(Hi, Average[I]); end;
   for I := 0 to High(FutureCurve) do begin Lo := Min(Lo, FutureCurve[I]); Hi := Max(Hi, FutureCurve[I]); end;
   Span := Max(1e-8, Hi - Lo); Lo := Lo - Span * 0.12; Hi := Hi + Span * 0.12; Span := Hi - Lo;
@@ -163,6 +171,15 @@ begin
     Canvas.Line(X-6,Y-6,X+6,Y+6); Canvas.Line(X-6,Y+6,X+6,Y-6); Canvas.Pen.Width := 1;
     Canvas.Brush.Color := Bg; Canvas.Font.Color := clWhite;
     Canvas.TextOut(Min(X+UI(Self,10), Width-UI(Self,200)), Min(R.Bottom-UI(Self,16),Y+UI(Self,8)), 'CÍL / '+PriceLabel(TargetPrice));
+  end;
+  if HasRiskLevels then begin
+    Canvas.Pen.Width := 1; Canvas.Pen.Style := psDash;
+    X := PX(PaintCursor); X2 := R.Right;
+    Canvas.Pen.Color := Green; Canvas.Font.Color := Green; Y := PY(TakeProfitPrice);
+    Canvas.Line(X,Y,X2,Y); Canvas.TextOut(R.Left+UI(Self,6),Y-UI(Self,15),'TP / '+PriceLabel(TakeProfitPrice));
+    Canvas.Pen.Color := $7776D5; Canvas.Font.Color := $7776D5; Y := PY(StopLossPrice);
+    Canvas.Line(X,Y,X2,Y); Canvas.TextOut(R.Left+UI(Self,6),Y-UI(Self,15),'SL / '+PriceLabel(StopLossPrice));
+    Canvas.Pen.Style := psSolid;
   end;
   Canvas.Brush.Color := Bg; Canvas.Font.Color := TextColor;
   Canvas.TextOut(R.Left, R.Bottom + UI(Self,8), FormatDateTime('dd.mm.yy hh:nn', PaintBars[A].Time));

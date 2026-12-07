@@ -28,6 +28,14 @@ Původní projekt NeuralMt4Chart a jeho koncepce jsou dílem Tomáše Běláka /
 - Export samostatného indikátoru MT5 s vloženou topologií a vahami, včetně modelů trénovaných na GPU.
 - Fourierova vícebodová predikce OHLC4; NN se učí výhradně odhadovat kvalitu celé FT křivky.
 - Samostatná historie FT v počtu svíček nebo násobku okna NN, váhování a počet harmonických; zvětšený detail křivky a skóre 0–100.
+- Autonomní laboratoř FT / NN kvalita / neuronový výběr TP/SL, celé učební průchody, genetika a obnovitelné checkpointy.
+- Tři validační úseky, zátěž nákladů, kontrola propadu, jednorázový závěrečný test a pokračování šampióna na dalších datech.
+
+## Autonomní strategie
+
+**Experiment → Autonomní strategie / NN TP-SL** otevře nastavení dlouhého běhu. FT tvoří cenovou dráhu, první síť hodnotí její kvalitu a druhá vybírá mezi 18 variantami TP/SL nebo žádnou pozicí. V každé generaci se kombinují úplné učební průchody a genetika. Výběr používá tři časové úseky validace při zvýšených nákladech. Závěrečný test se otevírá samostatně až po uzamčení hledání.
+
+Šampión obsahuje dvě sítě, jejich momentum a časový původ dat. Lze z něj pokračovat na dalších datech nebo exportovat samostatný MT5 indikátor s cenovou křivkou, kvalitou, očekávaným R a TP/SL. Konzole `autotrain.exe` pracuje i bez GUI. Podrobný postup, metodika, větší datové sady a příkazy jsou v [AUTONOMOUS.txt](docs/AUTONOMOUS.txt).
 
 ## Fourierova křivka a hodnocení NN
 

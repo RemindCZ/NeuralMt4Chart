@@ -4,10 +4,11 @@ unit rf_mt5;
 
 interface
 
-uses Classes, SysUtils, rf_types, rf_network, rf_projection, rf_io;
+uses Classes, SysUtils, rf_types, rf_network, rf_projection, rf_io, rf_strategy;
 
 procedure ExportMT5(Net: TNeuralNet; const FileName: string;
-  Mode: TProjectionMode; Period: Integer; CoreOnly: Boolean = False);
+  Mode: TProjectionMode; Period: Integer; CoreOnly: Boolean = False;
+  Policy: TTradingPolicy = nil);
 
 implementation
 
@@ -30,8 +31,13 @@ begin
   {$I rf_mt5_indicator.inc}
 end;
 
+procedure PolicyCore(S: TStrings);
+begin
+  {$I rf_mt5_policy.inc}
+end;
+
 procedure ExportMT5(Net: TNeuralNet; const FileName: string;
-  Mode: TProjectionMode; Period: Integer; CoreOnly: Boolean);
+  Mode: TProjectionMode; Period: Integer; CoreOnly: Boolean; Policy: TTradingPolicy);
 var S: TStringList; W: TVector; G: TGenome; I, J, Width, Offset, H, R, Gates: Integer;
   Kinds, Widths, Inputs, Bases, Acts, Line, TempName, Symbol, Timeframe, Source: string;
   Payload: UTF8String;
@@ -44,10 +50,19 @@ var S: TStringList; W: TVector; G: TGenome; I, J, Width, Offset, H, R, Gates: In
 begin
   if not Assigned(Net) or (Period < 1) or (Period > 5000) then raise Exception.Create('Invalid MT5 export settings');
   G := EffectiveGenome(Net.Genome); ValidateTopology(G); W := Net.Weights;
+  if Assigned(Policy) then begin
+    ValidatePolicy(Policy.Config);
+    if G.InputMode<>imFourierQuality then raise Exception.Create('Trading policy requires a Fourier quality model');
+  end;
   S := TStringList.Create; Output := nil; TempName := '';
   try
     S.Add('// NeuralMt4Chart - remind.cz / frozen champion #' + IntToStr(G.ID));
-    S.Add('// Full training passes: ' + IntToStr(Net.FullTrainingPasses) +
+    if Assigned(Policy) then begin
+      S.Add('// Quality lineage passes: '+IntToStr(Net.FullTrainingPasses));
+      if Net.FullTrainingSamples>0 then S.Add('// Samples in latest complete quality pass: '+IntToStr(Net.FullTrainingSamples))
+      else S.Add('// Per-pass sample count not recorded in this legacy checkpoint; see candidate.ini for cumulative training windows.');
+    end
+    else S.Add('// Full training passes: ' + IntToStr(Net.FullTrainingPasses) +
       '; samples in each complete pass: ' + IntToStr(Net.FullTrainingSamples));
     FT := DefaultFourierConfig;
     if G.InputMode = imFourierQuality then begin
@@ -66,8 +81,11 @@ begin
     Define('NNGPU', LowerCase(BoolToStr(Net.IsGPU, True)));
     Define('NNFlat', LowerCase(BoolToStr(FlattenedInput(G), True)));
     Define('NNPriceScale', RealText(Net.PriceScale)); Define('NNVolumeScale', RealText(Net.VolumeScale));
-    Define('NNSource', QuotedMQL(Net.TrainingSource));
-    Source := Net.TrainingSource; Symbol := ''; Timeframe := 'CURRENT'; At := Pos('_', Source);
+    Source := Net.TrainingSource; At := Pos(' / quality',Source);
+    if At>0 then Source := Copy(Source,1,At-1);
+    Source := ExtractFileName(Source);
+    Define('NNSource', QuotedMQL(Source));
+    Symbol := ''; Timeframe := 'CURRENT'; At := Pos('_', Source);
     if At > 1 then begin
       Symbol := Copy(Source, 1, At - 1); Delete(Source, 1, At); At := Pos('_', Source);
       if At > 1 then Timeframe := UpperCase(Copy(Source, 1, At - 1));
@@ -109,7 +127,32 @@ begin
       end;
       S.Add(Line);
     end;
-    S.Add('};'); Core(S); if not CoreOnly then Indicator(S);
+    S.Add('};'); Core(S);
+    if Assigned(Policy) then begin
+      Define('NNPolicy','1'); Define('NPFeatures',IntToStr(PolicyFeatures));
+      Define('NPActions',IntToStr(PolicyActions)); Define('NPHidden',IntToStr(Policy.Config.Hidden));
+      Define('NPMask',IntToStr(Policy.Config.ActionMask));
+      Define('NPMargin',RealText(Policy.Config.Margin));
+      Define('NPQuality',RealText(Policy.Config.MinimumQuality));
+      Define('NPRisk',RealText(Policy.Config.RiskFraction));
+      Define('NPExposure',RealText(Policy.Config.MaxExposure));
+      Define('NPCost',RealText(Policy.Config.CostBps));
+      Define('NPStressCost',RealText(Policy.Config.StressCostBps));
+      Define('NPDistanceScale',RealText(Policy.Config.DistanceScale));
+      S.Add('// Frozen neural TP/SL policy; expected R is an estimate, not a probability.');
+      S.Add('double NPWeights[]={');
+      W := Policy.Weights; I := 0;
+      while I<Length(W) do begin
+        Line := '';
+        for J := 0 to 5 do if I<Length(W) then begin
+          if not Finite(W[I]) then raise Exception.Create('Non-finite policy parameter');
+          Line := Line+RealText(W[I]); Inc(I); if I<Length(W) then Line := Line+',';
+        end;
+        S.Add(Line);
+      end;
+      S.Add('};'); PolicyCore(S);
+    end;
+    if not CoreOnly then Indicator(S);
     Payload := UTF8Encode(S.Text); TempName := TransactionName(FileName); Output := TFileStream.Create(TempName, fmCreate);
     if Length(Payload) > 0 then Output.WriteBuffer(Payload[1], Length(Payload));
     CommitFile(Output, TempName, FileName);

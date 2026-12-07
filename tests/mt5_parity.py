@@ -54,6 +54,7 @@ for path in sorted(fixtures.glob('portable-*.mqh')):
                     lambda m: 'std::vector<'+m[1]+'> '+m[2].replace('[]','')+';', source)
     # NNWeights is the only multi-line initialized array.
     source = source.replace('double NNWeights[]={','std::vector<double> NNWeights={')
+    source = source.replace('double NPWeights[]={','std::vector<double> NPWeights={')
     source = source.replace(',prices[];', '; std::vector<double> prices;')
     body = [f'namespace case{number} {{\n', source, '\nvoid test(){ double error=0;\n']
     with path.with_suffix('.csv').open(encoding='utf-8-sig') as f:
@@ -95,6 +96,21 @@ for path in sorted(fixtures.glob('portable-*.mqh')):
                             ' int interval=std::min(j/8,NNHorizon-1); double t=(j-interval*8)/8.0;'
                             f' if(std::abs(NNProjectedValue(curve,{mode},interval,t)-expected[j])>1e-9)'
                             ' throw std::runtime_error("FT/MA curve mismatch"); ++checks; } }\n')
+    policy_path = path.with_suffix('.policy.csv')
+    if policy_path.exists():
+        with policy_path.open(encoding='utf-8-sig') as f:
+            for origin, quality, action, score, *values in csv.reader(f, delimiter=';'):
+                features, predictions = values[:24], values[24:]
+                if len(features)!=24 or len(predictions)!=18: raise SystemExit('Policy fixture width mismatch')
+                body.append('{ std::vector<double> qx,x,y,expected={' + ','.join(features) + '},expectedY={' + ','.join(predictions) + '};'
+                            f' NNBuildFeatures({origin},rawOpen,rawHigh,rawLow,rawClose,rawVolume,rawMinutes,rawDays,qx);'
+                            f' NPBuildFeatures({origin},rawOpen,rawHigh,rawLow,rawClose,rawVolume,rawMinutes,rawDays,{quality},x);'
+                            ' for(int j=0;j<24;j++) { if(std::abs(x[j]-expected[j])>1e-9) throw std::runtime_error("Policy input mismatch"); ++checks; }'
+                            ' NPPredict(x,y); for(int j=0;j<18;j++) { if(std::abs(y[j]-expectedY[j])>1e-10) throw std::runtime_error("Policy output mismatch"); ++checks; }'
+                            ' double score; int action=NPChoose(x,score);'
+                            f' if(action!={action} || std::abs(score-({score}))>1e-10) throw std::runtime_error("Policy choice mismatch"); ++checks;'
+                            ' for(int j=0;j<18;j++) { if(NPTP(j)!=(1+(j%9)/3)*NPDistanceScale || NPSL(j)!=(j%3==0?0.75:(j%3==1?1.0:1.5))*NPDistanceScale)'
+                            ' throw std::runtime_error("Policy barriers mismatch"); ++checks; } }\n')
     body.append('}\n}\n' + '\n'.join('#undef '+m for m in macros) + '\n')
     parts.append(''.join(body))
     calls.append(f'case{number}::test();')

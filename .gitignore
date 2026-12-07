@@ -4,6 +4,7 @@
 /publish/
 /backup/
 /exports/
+/runs/
 /lib/
 *.ppu
 *.o
@@ -15,6 +16,8 @@
 *.dll
 *.log
 *.writing
+__pycache__/
+*.pyc
 workbench.ini
 accounts.dat
 common.ini
