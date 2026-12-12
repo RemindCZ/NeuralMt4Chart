@@ -1,0 +1,109 @@
+PASS REMIND.CZ DLL version
+PASS four complete OHLCV tuples
+PASS oldest-first layout and last close
+PASS volume is not truncated to zero
+PASS target delta and horizon
+PASS forming target is excluded
+PASS window after future perturbation
+PASS no future data in inputs or normalization
+PASS flat zero-volume window
+PASS flat-window outputs finite
+PASS history bounds checked
+PASS destination bounds checked
+PASS sandbox path validation
+PASS BPN / Dense create
+PASS BPN / Dense initial inference
+PASS BPN / Dense load batch
+PASS BPN / Dense immutable live snapshot
+PASS BPN / Dense async training
+PASS BPN / Dense live prediction during worker execution
+PASS BPN / Dense live call returns promptly
+PASS BPN / Dense worker cannot mutate live weights
+PASS BPN / Dense async completion
+PASS BPN / Dense completed epoch and finite MSE
+PASS BPN / Dense trained inference
+PASS BPN / Dense learned synthetic relation (not a trading test)
+PASS BPN / Dense publish trained snapshot
+PASS BPN / Dense snapshot prediction parity
+PASS BPN / Dense save checkpoint
+PASS BPN / Dense load checkpoint and provenance
+PASS BPN / Dense restored inference
+PASS BPN / Dense restored prediction parity
+PASS BPN / Dense wrong model contract rejected
+PASS LSTM create
+PASS LSTM initial inference
+PASS LSTM load batch
+PASS LSTM immutable live snapshot
+PASS LSTM async training
+PASS LSTM live prediction during worker execution
+PASS LSTM live call returns promptly
+PASS LSTM worker cannot mutate live weights
+PASS LSTM async completion
+PASS LSTM completed epoch and finite MSE
+PASS LSTM trained inference
+PASS LSTM learned synthetic relation (not a trading test)
+PASS LSTM publish trained snapshot
+PASS LSTM snapshot prediction parity
+PASS LSTM save checkpoint
+PASS LSTM load checkpoint and provenance
+PASS LSTM restored inference
+PASS LSTM restored prediction parity
+PASS LSTM wrong model contract rejected
+PASS GRU create
+PASS GRU initial inference
+PASS GRU load batch
+PASS GRU immutable live snapshot
+PASS GRU async training
+PASS GRU live prediction during worker execution
+PASS GRU live call returns promptly
+PASS GRU worker cannot mutate live weights
+PASS GRU async completion
+PASS GRU completed epoch and finite MSE
+PASS GRU trained inference
+PASS GRU learned synthetic relation (not a trading test)
+PASS GRU publish trained snapshot
+PASS GRU snapshot prediction parity
+PASS GRU save checkpoint
+PASS GRU load checkpoint and provenance
+PASS GRU restored inference
+PASS GRU restored prediction parity
+PASS GRU wrong model contract rejected
+PASS Elman RNN create
+PASS Elman RNN initial inference
+PASS Elman RNN load batch
+PASS Elman RNN immutable live snapshot
+PASS Elman RNN async training
+PASS Elman RNN live prediction during worker execution
+PASS Elman RNN live call returns promptly
+PASS Elman RNN worker cannot mutate live weights
+PASS Elman RNN async completion
+PASS Elman RNN completed epoch and finite MSE
+PASS Elman RNN trained inference
+PASS Elman RNN learned synthetic relation (not a trading test)
+PASS Elman RNN publish trained snapshot
+PASS Elman RNN snapshot prediction parity
+PASS Elman RNN save checkpoint
+PASS Elman RNN load checkpoint and provenance
+PASS Elman RNN restored inference
+PASS Elman RNN restored prediction parity
+PASS Elman RNN wrong model contract rejected
+PASS custom test symbol
+PASS 360 synthetic OHLC bars
+PASS select test symbol
+PASS open isolated test chart
+PASS indicator handle
+PASS attach original separate-window presentation
+PASS initial live price buffer with training paused
+PASS new market tick
+PASS live prediction changes on a new tick while training is paused
+PASS tick opens a new bar
+PASS closed-bar forecast captured in online archive (plot shift respected)
+PASS another tick in the current bar
+PASS closed online forecast remains frozen
+PASS live gold projection, target and input window on price chart
+PASS save native indicator view
+PASS reattach as a native chart indicator
+PASS native timer completes price history with no new ticks
+PASS template reload leaves exactly one target and one control panel
+PASS visual preview capture
+RESULT checks=108 failures=0

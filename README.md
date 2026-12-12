@@ -54,6 +54,14 @@ Křivka v **Predikce / LIVE** a **F8** obsahuje osm výpočtových bodů na sví
 
 ## Spuštění
 
+### RFNN přímo v MetaTraderu 5
+
+Samostatný [RFNN indikátor](mt5/RFNN/README.cs.md) zachovává původní zlaté predikce, modré referenční křivky, šipky, rámeček vstupního okna a tlačítka. V hlavním cenovém grafu navíc kreslí **živou cenovou projekci s cílovým bodem**, která se mění s tickem i při pozastaveném učení. BPN, LSTM, GRU a Elman RNN používají DLL REMIND.CZ; učení běží odděleně od zobrazovaného modelu.
+
+Instalační balíček `.ex5` + zdroje + DLL: [RFNN 2.0.0](https://github.com/RemindCZ/NeuralMt4Chart/releases/tag/rfnn-v2.0.0). [Ověření v MT5](mt5/RFNN/verification/README.md): 108 kontrol bez selhání, kompilace bez chyb a varování.
+
+### Desktopová laboratoř
+
 Kompletní balíček s EXE je v [Releases](https://github.com/RemindCZ/NeuralMt4Chart/releases).
 Rozbal archiv a spusť `bin/NeuralMT4chart.exe`. Aplikace se otevře se syntetickou demonstrací.
 `NN-Remind-LIVE.cmd` načte přiložený BTCUSD model a otevře živý detail; vyžaduje aktivní MT5 můstek a GPU prostředí uvedené níže.
