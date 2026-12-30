@@ -14,3 +14,4 @@
 *.res binary
 *.ex5 binary
 *.zip binary
+tools/rfnn_*.py text eol=lf

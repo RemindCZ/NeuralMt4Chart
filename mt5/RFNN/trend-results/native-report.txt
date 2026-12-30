@@ -1,0 +1,18 @@
+PASS isolated symbol
+PASS 3011 OHLC observations
+PASS synthetic feed
+PASS new H1 chart
+PASS load EX5
+PASS attach to main chart
+PASS first CUDA forecast
+PASS paper buffers
+PASS long entries with 1 to 3 levels and bounded exposure
+PASS one tick in current H1
+PASS forecast updates on tick
+PASS closed trend frozen on tick
+PASS save layout
+PASS reload as chart indicator
+PASS status panel and button
+PASS all three projections
+PASS capture preview
+RESULT checks=17 failures=0

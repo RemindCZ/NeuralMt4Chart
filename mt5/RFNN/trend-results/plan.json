@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "period": "H1",
+  "start": "2024-01-01",
+  "end_exclusive": "2026-12-30",
+  "selection": "2020-23: positive after stress for all eight configurations. Pick the shared configuration with highest average stressed return across all eight markets.",
+  "capital": "Equal initial allocation to each selected market. No transfers or leverage.",
+  "markets": [
+    "EURAUD",
+    "EURUSD",
+    "GBPUSD",
+    "AUDUSD",
+    "USDJPY",
+    "USDCHF",
+    "BTCUSD",
+    "XAUUSD"
+  ],
+  "selected": [
+    "USDJPY",
+    "BTCUSD"
+  ],
+  "policy": {
+    "threshold": 2.0,
+    "horizon": 96,
+    "stop": 1.0,
+    "take": 3.0,
+    "oldest": 1200
+  },
+  "costs": {
+    "EURAUD": {
+      "point": 1e-05,
+      "floor": 2.0,
+      "stress": 5.0,
+      "carry": 1.0
+    },
+    "EURUSD": {
+      "point": 1e-05,
+      "floor": 2.0,
+      "stress": 5.0,
+      "carry": 1.0
+    },
+    "GBPUSD": {
+      "point": 1e-05,
+      "floor": 2.0,
+      "stress": 5.0,
+      "carry": 1.0
+    },
+    "AUDUSD": {
+      "point": 1e-05,
+      "floor": 2.0,
+      "stress": 5.0,
+      "carry": 1.0
+    },
+    "USDJPY": {
+      "point": 0.001,
+      "floor": 2.0,
+      "stress": 5.0,
+      "carry": 1.0
+    },
+    "USDCHF": {
+      "point": 1e-05,
+      "floor": 2.0,
+      "stress": 5.0,
+      "carry": 1.0
+    },
+    "BTCUSD": {
+      "point": 0.01,
+      "floor": 10.0,
+      "stress": 20.0,
+      "carry": 5.0
+    },
+    "XAUUSD": {
+      "point": 0.01,
+      "floor": 3.0,
+      "stress": 6.0,
+      "carry": 2.0
+    }
+  },
+  "weights_sha256": "923a64f1e9a912dbd1b60fa9bd023437e55705f67d3f00788a39efd8e7427889",
+  "program_sha256": "cf1efc2092b939e651e326796df6160bdfdc3721eb706c1d001fc50bf105a46e",
+  "core_sha256": "cc1c69d652ea72211a603feedf9540625e33a464e44d8e12bbce9b54fa3c550a",
+  "data_sha256": {
+    "EURAUD": "f48f6c784511a720a1993cdcf872973864abfb17975b042c24564c57c6277227",
+    "EURUSD": "43cac61a8dc8a86b69b7103521ec6d2628f10eee15d01d8f894ddd188e081bd5",
+    "GBPUSD": "8dd33944725db73a0155c1ba81f68a189bc8da468d518332b5d0ee0f1bef1236",
+    "AUDUSD": "969aee5f2526c1817648b57c9d9aa5d48c3062038209ef0701b1d22ff06a9377",
+    "USDJPY": "78c2794579f9bdb85db1beb899e1d45bd79e5ce340bf2644eae345fce7925ab0",
+    "USDCHF": "0d200fbdee856767810bf461c406cf0a99ab0853b8180ae33aee2a8083a00683",
+    "BTCUSD": "72aeba46a68c5f4bab79bdc2fe1889491ff7e2d4058487d96a6607f29215e199",
+    "XAUUSD": "2fac97b7e69c704722d5726f2532d04ebaa18ed754b5a49aba349637043e52be"
+  }
+}

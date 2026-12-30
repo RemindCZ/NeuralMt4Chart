@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "symbol": "EURAUD",
+  "frame": "H1",
+  "test_start": "2024-01-01",
+  "fit": {
+    "mse": 0.8484662802792737,
+    "epochs": 18,
+    "samples": 39991,
+    "first": "2011-05-24T06:00",
+    "last_label": "2019-12-31T20:00",
+    "dll_sha256": "839a8715bdd50bf9814c5b61043a92e2351d805120da2214f65dee655657e5c0",
+    "dll_version": 20300,
+    "gpu_max_error": 7.943883614802694e-08
+  },
+  "policy": {
+    "horizon": 48,
+    "stretch": 1.5,
+    "reversal": 0.5,
+    "gate": null,
+    "stop": 2.0,
+    "take": 2.0
+  },
+  "candidates": 48,
+  "criterion": "At least 40 validation entries and positive stressed result in all four exit years. Maximize the weakest year, then minimize stressed drawdown.",
+  "validation": {
+    "net": {
+      "trades": 49,
+      "open": 0,
+      "wins": 25,
+      "net_pct": 2.589817375593495,
+      "dd_pct": 0.8023154232875918,
+      "pf": 1.5332048607490436
+    },
+    "stress": {
+      "trades": 49,
+      "open": 0,
+      "wins": 23,
+      "net_pct": 1.9729363442394732,
+      "dd_pct": 0.9196373371591626,
+      "pf": 1.3832574724039695
+    },
+    "skill": {
+      "observations": 18561,
+      "skill_pct": [
+        -0.1506951869858275,
+        0.14087909173458035,
+        0.47323182902729855,
+        15.691703494015098
+      ]
+    }
+  },
+  "weights": "923a64f1e9a912dbd1b60fa9bd023437e55705f67d3f00788a39efd8e7427889",
+  "program": "5776b41cac040354839a2aca74950456702b4e7aa34edfd9a5d241f635774da5",
+  "source_sha256": [
+    "2135f329bc1609b669d25d487bcbec7cee851228817c77832b1a840121a9b3f4",
+    "003c7fbe0aa05feb2280e2a8c7f5650d034537fa3153785d21621d140496f6ef"
+  ]
+}

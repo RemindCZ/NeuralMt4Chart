@@ -1,0 +1,77 @@
+{
+  "source": "Historical MT5 quotes for H1 signals. Bid triggers. First executable quote at least 1 s later.",
+  "allocation": "50/50 at the beginning of each shown period. No subsequent rebalance.",
+  "costs": "Actual spread plus 1 bp and modelled nights. Stress adds 3 bp USDJPY and 10 bp BTCUSD.",
+  "coverage": {
+    "USDJPY": {
+      "expected": 22,
+      "checked": 5,
+      "missed": {
+        "Empty interval": 17
+      },
+      "ticks": 2067800,
+      "tick_only_hours": 0
+    },
+    "BTCUSD": {
+      "expected": 43,
+      "checked": 24,
+      "missed": {
+        "Empty interval": 19
+      },
+      "ticks": 94761524,
+      "tick_only_hours": 2
+    }
+  },
+  "periods": {
+    "2024-2024": {
+      "expected": 36,
+      "checked": 0
+    },
+    "2025-2025": {
+      "expected": 8,
+      "checked": 8,
+      "net_pct": -0.45501096297575483,
+      "net_by_symbol_pct": {
+        "USDJPY": -0.5361344232849286,
+        "BTCUSD": -0.37388750266657
+      },
+      "stress_pct": -0.5069824073645091,
+      "stress_by_symbol_pct": {
+        "USDJPY": -0.5678142432975153,
+        "BTCUSD": -0.44615057143151393
+      }
+    },
+    "2026-2026": {
+      "expected": 21,
+      "checked": 21,
+      "net_pct": 2.839522114624904,
+      "net_by_symbol_pct": {
+        "USDJPY": 0.09044583535995354,
+        "BTCUSD": 5.588598393889832
+      },
+      "stress_pct": 2.7041504539086603,
+      "stress_by_symbol_pct": {
+        "USDJPY": 0.046220334394231344,
+        "BTCUSD": 5.362080573423111
+      }
+    },
+    "2025-2026": {
+      "expected": 29,
+      "checked": 29,
+      "net_pct": 2.3738211605357495,
+      "net_by_symbol_pct": {
+        "USDJPY": -0.44617349918277815,
+        "BTCUSD": 5.193815820254266
+      },
+      "stress_pct": 2.1850753471637008,
+      "stress_by_symbol_pct": {
+        "USDJPY": -0.5218563545452692,
+        "BTCUSD": 4.892007048872671
+      }
+    },
+    "2024-2026": {
+      "expected": 65,
+      "checked": 29
+    }
+  }
+}

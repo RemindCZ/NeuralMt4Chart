@@ -1,5 +1,7 @@
 # RFNN pro MetaTrader 5
 
+Pro simulaci vstupů a výstupů na BTCUSD a USDJPY je k dispozici také samostatný [RFNN Trend H1 s deníkem a výsledky testů](README-Trend.cs.md).
+
 Samostatný přepis indikátoru RFNN od Tomáše Běláka / REMIND.CZ. Výpočty sítě zajišťuje **MQL5GPULibrary_LSTM.dll** od REMIND.CZ. Výchozí síť je BPN se dvěma skrytými vrstvami; přepínač `Network` umožňuje také LSTM, GRU a Elman RNN.
 
 ## Živý graf a původní vzhled

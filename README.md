@@ -54,6 +54,12 @@ Křivka v **Predikce / LIVE** a **F8** obsahuje osm výpočtových bodů na sví
 
 ## Spuštění
 
+### RFNN Trend H1
+
+[Samostatný indikátor pro BTCUSD a USDJPY](mt5/RFNN/README-Trend.cs.md) zobrazuje živé odhady ceny, vstup, stop a cíl. Síť odhaduje kolísání trhu pro výpočet velikosti simulované pozice. Indikátor neodesílá pokyny k obchodování.
+
+V historickém testu od ledna 2024 do 29. prosince 2026 přineslo 65 obchodů po modelovaných nákladech celkem **+1,50 %**. První dva roky byly ztrátové. [Graf výsledků](mt5/RFNN/trend-results/equity.png) · [Stažení pro MT5](https://github.com/RemindCZ/NeuralMt4Chart/releases/tag/rfnn-trend-v1.0.0)
+
 ### RFNN přímo v MetaTraderu 5
 
 Samostatný [RFNN indikátor](mt5/RFNN/README.cs.md) zachovává původní zlaté predikce, modré referenční křivky, šipky, rámeček vstupního okna a tlačítka. V hlavním cenovém grafu navíc kreslí **živou cenovou projekci s cílovým bodem**, která se mění s tickem i při pozastaveném učení. BPN, LSTM, GRU a Elman RNN používají DLL REMIND.CZ; učení běží odděleně od zobrazovaného modelu.

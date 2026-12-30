@@ -1,0 +1,4 @@
+RFNN_Trend.weights binary
+# Preserve the exact bytes of the SHA-256 linked Windows reports.
+trend-results/*.json -text whitespace=cr-at-eol
+trend-results/*.csv text eol=lf
